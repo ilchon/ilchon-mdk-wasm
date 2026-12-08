@@ -1,0 +1,53 @@
+[package]
+name = "ilchon-mdk-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+conformance = ["cgka-engine/test-conformance-snapshot"]
+
+[dependencies]
+cgka-engine = { path = "build/mdk/crates/cgka-engine" }
+cgka-traits = { path = "build/mdk/crates/traits" }
+storage-sqlite = { path = "build/mdk/crates/storage-sqlite" }
+transport-nostr-peeler = { path = "build/mdk/crates/transport-nostr-peeler" }
+nostr = { git = "https://github.com/erskingardner/rust-nostr", rev = "e93cc06b5624f06c21ecd8111a124176eb0c7589", default-features = false, features = ["std", "rand", "os-rng", "nip59"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+base64 = "0.22"
+sha2 = "0.10"
+futures = "0.3"
+async-trait = "0.1"
+rand = "0.8"
+web-time = "=1.1.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "=0.40.1", default-features = false, features = ["serialize", "backup", "bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.118"
+js-sys = "=0.3.95"
+universal-time = "=0.3.1"
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+rusqlite = { version = "=0.40.1", default-features = false, features = ["ffi-sqlite-wasm-rs", "serialize", "backup"] }
+sqlite-wasm-rs = "=0.5.5"
+
+[patch.crates-io]
+hax-lib-macros = { git = "https://github.com/cryspen/hax.git", rev = "8f9cb576e58f6cc7e9ed249a7d4439b0f7ed0da7" }
+libsqlite3-sys = { git = "https://github.com/rusqlite/rusqlite.git", rev = "5ae7fdf83085c595fd54f977b3a56ccacabaf16b" }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = "s"

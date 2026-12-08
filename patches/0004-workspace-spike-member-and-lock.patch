@@ -1,0 +1,111 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index fee9afb56..e9060daa7 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3812,13 +3812,42 @@ dependencies = [
+  "syn 2.0.117",
+ ]
+ 
++[[package]]
++name = "mdk-wasm-spike"
++version = "0.0.0"
++dependencies = [
++ "async-trait",
++ "base64",
++ "cgka-engine",
++ "cgka-traits",
++ "futures",
++ "getrandom 0.2.17",
++ "getrandom 0.4.3",
++ "hex",
++ "js-sys",
++ "k256",
++ "nostr 0.45.5",
++ "serde",
++ "serde_json",
++ "sha2 0.10.9",
++ "storage-sqlite",
++ "tokio",
++ "transport-nostr-peeler",
++ "universal-time",
++ "wasm-bindgen",
++ "wasm-bindgen-futures",
++ "web-time",
++]
++
+ [[package]]
+ name = "media-store"
+ version = "0.17.0"
+ dependencies = [
++ "chacha20poly1305 0.10.1",
+  "flate2",
+  "fs-private",
+  "fs4",
++ "getrandom 0.2.17",
+  "hex",
+  "hkdf 0.12.4",
+  "libc",
+@@ -5504,6 +5533,16 @@ dependencies = [
+  "serde",
+ ]
+ 
++[[package]]
++name = "rsqlite-vfs"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "c51c9ae4df8a7fba42103df5c621fa3c37eccf3a3c650879e90fc48b11cc192c"
++dependencies = [
++ "hashbrown 0.16.1",
++ "thiserror 2.0.18",
++]
++
+ [[package]]
+ name = "rusqlite"
+ version = "0.40.1"
+@@ -5516,6 +5555,7 @@ dependencies = [
+  "hashlink",
+  "libsqlite3-sys",
+  "smallvec",
++ "sqlite-wasm-rs",
+ ]
+ 
+ [[package]]
+@@ -6075,6 +6115,18 @@ dependencies = [
+  "der",
+ ]
+ 
++[[package]]
++name = "sqlite-wasm-rs"
++version = "0.5.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "dc3efc0da82635d7e1ced0053bbbfa8c7ab9645d0bf36ceb4f7127bb85315d75"
++dependencies = [
++ "cc",
++ "js-sys",
++ "rsqlite-vfs",
++ "wasm-bindgen",
++]
++
+ [[package]]
+ name = "stable_deref_trait"
+ version = "1.2.1"
+@@ -6130,6 +6182,7 @@ dependencies = [
+  "thiserror 2.0.18",
+  "tracing",
+  "tracing-subscriber",
++ "web-time",
+  "zeroize",
+ ]
+ 
+diff --git a/Cargo.toml b/Cargo.toml
+index 0afbecf09..51f45a258 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -29,6 +29,7 @@ members = [
+     "crates/marmot-uniffi-macros",
+     "crates/marmot-c",
+     "crates/cli",
++    "crates/mdk-wasm-spike",
+     "integrations/terminal-harness",
+     "integrations/claude/marmot",
+     "integrations/codex/marmot",

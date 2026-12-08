@@ -1,0 +1,18 @@
+diff --git a/crates/storage-sqlite/src/cross/handles.rs b/crates/storage-sqlite/src/cross/handles.rs
+index 7d08ef50d..805baec75 100644
+--- a/crates/storage-sqlite/src/cross/handles.rs
++++ b/crates/storage-sqlite/src/cross/handles.rs
+@@ -44,6 +44,13 @@ pub(crate) fn database_file(conn: &Connection) -> StorageResult<Option<PathBuf>>
+     if path.as_os_str().is_empty() {
+         return Ok(None);
+     }
++    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++    {
++        // wasm-spike: VFS file names (memvfs, OPFS pool, IndexedDB) are not
++        // filesystem paths; the name is the identity within this instance.
++        return Ok(Some(path.into_owned()));
++    }
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+     path.canonicalize()
+         .map(Some)
+         .map_err(|error| StorageError::Backend(format!("database identity: {error}")))

@@ -1,0 +1,42 @@
+diff --git a/crates/storage-sqlite/src/protocol/handle.rs b/crates/storage-sqlite/src/protocol/handle.rs
+index 415a05c22..9b5517d54 100644
+--- a/crates/storage-sqlite/src/protocol/handle.rs
++++ b/crates/storage-sqlite/src/protocol/handle.rs
+@@ -4,7 +4,7 @@ use crate::base::connection::{
+     ConnectionGuard, DatabaseCloser, OpenedAccount, SharedConnection, SqlCipherKey,
+     SqliteStorageOptions, SqliteTimingObserver, open_account_encrypted, open_account_in_memory,
+ };
+-#[cfg(test)]
++#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+ use crate::base::connection::{finish_account_open, open_account_unkeyed};
+ use crate::protocol::openmls_storage::SqliteOpenMlsStorage;
+ use cgka_traits::storage::StorageResult;
+@@ -129,6 +129,28 @@ impl SqliteAccountStorage {
+         open_account_in_memory(options).and_then(Self::from_opened)
+     }
+ 
++    /// wasm-spike: open or create the account database `path` on whatever
++    /// SQLite VFS is the default in this wasm instance (sqlite-wasm-rs memvfs,
++    /// OPFS sahpool, relaxed IndexedDB). There is no filesystem, so the
++    /// private-file preparation of [`Self::open_encrypted`] is skipped. With
++    /// `key`, the key is applied before migrations exactly as on native; it
++    /// only encrypts when SQLite was built with a cipher (sqlite3mc), since
++    /// plain SQLite ignores `PRAGMA key`.
++    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++    pub fn open_wasm_vfs(
++        path: &str,
++        key: Option<&SqlCipherKey>,
++        options: SqliteStorageOptions,
++    ) -> StorageResult<Self> {
++        let connection = rusqlite::Connection::open(path)
++            .map_err(|e| cgka_traits::storage::StorageError::Backend(e.to_string()))?;
++        match key {
++            Some(key) => open_account_unkeyed(connection, key, options, None),
++            None => finish_account_open(connection, options, None),
++        }
++        .and_then(Self::from_opened)
++    }
++
+     /// Open a private encrypted account store with the standard privacy and durability defaults.
+     pub fn open_encrypted(path: impl AsRef<Path>, key: &SqlCipherKey) -> StorageResult<Self> {
+         Self::open_encrypted_with_options(path, key, SqliteStorageOptions::default())

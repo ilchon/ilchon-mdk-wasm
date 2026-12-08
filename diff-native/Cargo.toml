@@ -1,0 +1,28 @@
+[package]
+name = "diff-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+ilchon-mdk-wasm = { path = ".." }
+marmot-session = { path = "../build/mdk/crates/marmot-session" }
+cgka-engine = { path = "../build/mdk/crates/cgka-engine" }
+cgka-traits = { path = "../build/mdk/crates/traits" }
+storage-sqlite = { path = "../build/mdk/crates/storage-sqlite" }
+transport-nostr-peeler = { path = "../build/mdk/crates/transport-nostr-peeler" }
+marmot-forensics = { path = "../build/mdk/crates/marmot-forensics" }
+nostr = { git = "https://github.com/erskingardner/rust-nostr", rev = "e93cc06b5624f06c21ecd8111a124176eb0c7589", default-features = false, features = ["std", "rand", "os-rng", "nip59"] }
+async-trait = "0.1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+
+[workspace]
+
+[patch.crates-io]
+hax-lib-macros = { git = "https://github.com/cryspen/hax.git", rev = "8f9cb576e58f6cc7e9ed249a7d4439b0f7ed0da7" }
+libsqlite3-sys = { git = "https://github.com/rusqlite/rusqlite.git", rev = "5ae7fdf83085c595fd54f977b3a56ccacabaf16b" }
+
+[profile.dev]
+debug = 0

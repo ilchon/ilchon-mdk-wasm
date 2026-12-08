@@ -1,0 +1,363 @@
+diff --git a/crates/storage-sqlite/src/app/account_projection/tests.rs b/crates/storage-sqlite/src/app/account_projection/tests.rs
+index 73a82b180..da4e99e1d 100644
+--- a/crates/storage-sqlite/src/app/account_projection/tests.rs
++++ b/crates/storage-sqlite/src/app/account_projection/tests.rs
+@@ -4933,7 +4933,7 @@ fn seen_event_prune_query_work() {
+                     .unwrap();
+             }
+             let mut statement = conn.prepare(sql).unwrap();
+-            let start = std::time::Instant::now();
++            let start = web_time::Instant::now();
+             for _ in 0..20 {
+                 conn.execute_batch("SAVEPOINT bench").unwrap();
+                 assert_eq!(statement.execute(params![capacity]).unwrap(), 1);
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition.rs b/crates/storage-sqlite/src/app/attachment_acquisition.rs
+index 4ee89f69b..2adae6e5c 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition.rs
+@@ -724,7 +724,7 @@ impl SqliteAppStorage {
+         byte_budget: u64,
+         cancelled: &dyn Fn() -> bool,
+     ) -> StorageResult<AttachmentPublishResult> {
+-        let started = std::time::Instant::now();
++        let started = web_time::Instant::now();
+         self.complete_attachment_acquisition_from_reader_with_clock(
+             job,
+             reader,
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs b/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs
+index 44a3868d3..190f9a921 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/outgoing.rs
+@@ -182,7 +182,7 @@ impl SqliteAppStorage {
+         now: u64,
+         fallback_budget: u64,
+     ) -> StorageResult<usize> {
+-        let started = std::time::Instant::now();
++        let started = web_time::Instant::now();
+         let verified_files = super::file_staging::verify(self, group, message)?;
+         self.connection.with_transaction(|| {
+             let conn=self.lock()?;
+@@ -638,8 +638,8 @@ pub(super) fn staging_has_unfulfilled_owner(
+ 
+ /// Match source expiry against wall time when cleanup follows a failed host call.
+ fn outgoing_now() -> u64 {
+-    std::time::SystemTime::now()
+-        .duration_since(std::time::UNIX_EPOCH)
++    web_time::SystemTime::now()
++        .duration_since(web_time::UNIX_EPOCH)
+         .unwrap_or_default()
+         .as_secs()
+ }
+diff --git a/crates/storage-sqlite/src/app/attachment_acquisition/tests/outgoing_files.rs b/crates/storage-sqlite/src/app/attachment_acquisition/tests/outgoing_files.rs
+index 0fafafa6d..20dd3b17a 100644
+--- a/crates/storage-sqlite/src/app/attachment_acquisition/tests/outgoing_files.rs
++++ b/crates/storage-sqlite/src/app/attachment_acquisition/tests/outgoing_files.rs
+@@ -884,7 +884,7 @@ fn generated_758_mb_reader_retention_is_available_above_legacy_array_limit() {
+         importing
+             .recv_timeout(std::time::Duration::from_secs(180))
+             .unwrap();
+-        let start = std::time::Instant::now();
++        let start = web_time::Instant::now();
+         assert!(count(&probe, "account_groups") > 0);
+         start.elapsed()
+     });
+@@ -893,7 +893,7 @@ fn generated_758_mb_reader_retention_is_available_above_legacy_array_limit() {
+         largest: 0,
+         started: Some(started),
+     };
+-    let import_started = std::time::Instant::now();
++    let import_started = web_time::Instant::now();
+     assert_eq!(
+         store
+             .app_storage()
+diff --git a/crates/storage-sqlite/src/app/attachment_history/account.rs b/crates/storage-sqlite/src/app/attachment_history/account.rs
+index 76b0ffb70..46abf57b1 100644
+--- a/crates/storage-sqlite/src/app/attachment_history/account.rs
++++ b/crates/storage-sqlite/src/app/attachment_history/account.rs
+@@ -132,8 +132,8 @@ pub enum AccountAttachmentHistoryError {
+     Storage(#[from] StorageError),
+ }
+ fn clock() -> Result<u64, AccountAttachmentHistoryError> {
+-    std::time::SystemTime::now()
+-        .duration_since(std::time::UNIX_EPOCH)
++    web_time::SystemTime::now()
++        .duration_since(web_time::UNIX_EPOCH)
+         .map(|v| v.as_secs())
+         .map_err(|_| StorageError::Backend("local clock unavailable".into()).into())
+ }
+diff --git a/crates/storage-sqlite/src/app/avatar_cache/tests.rs b/crates/storage-sqlite/src/app/avatar_cache/tests.rs
+index 7391fd6a7..11f2f984c 100644
+--- a/crates/storage-sqlite/src/app/avatar_cache/tests.rs
++++ b/crates/storage-sqlite/src/app/avatar_cache/tests.rs
+@@ -1037,7 +1037,7 @@ fn avatar_local_read_timing_by_encoded_size() {
+         publish(&store, &reference, &image(1, size));
+         let mut samples = Vec::new();
+         for _ in 0..20 {
+-            let start = std::time::Instant::now();
++            let start = web_time::Instant::now();
+             let read = store.read_avatar(&reference, 0).unwrap();
+             samples.push(start.elapsed().as_micros());
+             assert_eq!(read.image.unwrap().bytes().len(), size);
+diff --git a/crates/storage-sqlite/src/app/chat_list/query/tests.rs b/crates/storage-sqlite/src/app/chat_list/query/tests.rs
+index 001ccfc88..69c463bf7 100644
+--- a/crates/storage-sqlite/src/app/chat_list/query/tests.rs
++++ b/crates/storage-sqlite/src/app/chat_list/query/tests.rs
+@@ -1685,7 +1685,7 @@ fn message_text_selection_cost_on_a_large_history() {
+     let dir = tempfile::tempdir().unwrap();
+     let key = crate::SqlCipherKey::new("message-text-cost").unwrap();
+     let path = dir.path().join("account.sqlite3");
+-    let built = std::time::Instant::now();
++    let built = web_time::Instant::now();
+     {
+         let store = SqliteAccountStorage::open_encrypted(&path, &key).unwrap();
+         let app = store.app_storage();
+@@ -1774,7 +1774,7 @@ fn message_text_selection_cost_on_a_large_history() {
+         let mut samples = Vec::new();
+         let mut first = None;
+         for sample in 0..11 {
+-            let started = std::time::Instant::now();
++            let started = web_time::Instant::now();
+             let ids = app.chat_list_ids(query(needle), NOW).unwrap();
+             let elapsed = started.elapsed();
+             assert_eq!(ids.len(), expected, "{label}");
+@@ -1799,7 +1799,7 @@ fn message_text_selection_cost_on_a_large_history() {
+         run();
+         let mut samples = (0..5)
+             .map(|_| {
+-                let started = std::time::Instant::now();
++                let started = web_time::Instant::now();
+                 run();
+                 started.elapsed()
+             })
+@@ -1843,7 +1843,7 @@ fn message_text_selection_cost_on_a_large_history() {
+         ("timeline search, page of 50", "message"),
+         ("timeline search, miss", "zzqx"),
+     ] {
+-        let started = std::time::Instant::now();
++        let started = web_time::Instant::now();
+         app.message_timeline(crate::TimelineMessageQuery {
+             group_id_hex: None,
+             search: Some(needle.to_owned()),
+diff --git a/crates/storage-sqlite/src/app/chat_list/tests.rs b/crates/storage-sqlite/src/app/chat_list/tests.rs
+index 6d2da6b7f..a776cdba5 100644
+--- a/crates/storage-sqlite/src/app/chat_list/tests.rs
++++ b/crates/storage-sqlite/src/app/chat_list/tests.rs
+@@ -535,7 +535,7 @@ fn measure_create_tail(
+             })
+             .collect::<Vec<_>>();
+ 
+-        let started = std::time::Instant::now();
++        let started = web_time::Instant::now();
+         if baseline {
+             store.record_pending_welcome_deliveries(&pending).unwrap();
+             store.save_account_projection_delta_clearing_local_group_deletion_frontiers_and_acking_application_events(
+diff --git a/crates/storage-sqlite/src/app/storage_compaction_tests.rs b/crates/storage-sqlite/src/app/storage_compaction_tests.rs
+index a9ad2bcdc..58be92958 100644
+--- a/crates/storage-sqlite/src/app/storage_compaction_tests.rs
++++ b/crates/storage-sqlite/src/app/storage_compaction_tests.rs
+@@ -149,7 +149,7 @@ fn a_close_stops_a_compaction_that_has_not_started_copying() {
+     });
+     paused_rx.recv().unwrap();
+     fixture.store.closer().begin_close();
+-    let closing = std::time::Instant::now();
++    let closing = web_time::Instant::now();
+     // The interrupted `VACUUM`, not the earlier closing check.
+     let stopped = compacting.join().unwrap();
+     assert!(
+diff --git a/crates/storage-sqlite/src/app/transport/transport_reconciliation.rs b/crates/storage-sqlite/src/app/transport/transport_reconciliation.rs
+index 49809c868..01e580824 100644
+--- a/crates/storage-sqlite/src/app/transport/transport_reconciliation.rs
++++ b/crates/storage-sqlite/src/app/transport/transport_reconciliation.rs
+@@ -3,7 +3,7 @@
+ #[cfg(test)]
+ use crate::SqliteAccountStorage;
+ use crate::base::connection::CachedSql;
+-use std::time::{SystemTime, UNIX_EPOCH};
++use web_time::{SystemTime, UNIX_EPOCH};
+ 
+ use crate::{SqliteAppStorage, SqliteResultExt, base::connection::retry_on_busy};
+ use cgka_traits::storage::{StorageError, StorageResult};
+diff --git a/crates/storage-sqlite/src/base/codec.rs b/crates/storage-sqlite/src/base/codec.rs
+index 4520165dd..0229dd525 100644
+--- a/crates/storage-sqlite/src/base/codec.rs
++++ b/crates/storage-sqlite/src/base/codec.rs
+@@ -1,6 +1,6 @@
+ use std::fmt;
+ use std::io::{self, Write};
+-use std::time::{SystemTime, UNIX_EPOCH};
++use web_time::{SystemTime, UNIX_EPOCH};
+ 
+ use cgka_traits::message::MessageState;
+ use cgka_traits::storage::{StorageError, StorageResult};
+diff --git a/crates/storage-sqlite/src/base/connection.rs b/crates/storage-sqlite/src/base/connection.rs
+index bc222952d..1172173e4 100644
+--- a/crates/storage-sqlite/src/base/connection.rs
++++ b/crates/storage-sqlite/src/base/connection.rs
+@@ -649,7 +649,7 @@ impl SharedConnection {
+         }
+     }
+ 
+-    fn start_timing(&self) -> Option<(SqliteTimingObserver, std::time::Instant)> {
++    fn start_timing(&self) -> Option<(SqliteTimingObserver, web_time::Instant)> {
+         if !self.inner.timing_enabled.load(Ordering::Acquire) {
+             return None;
+         }
+@@ -658,7 +658,7 @@ impl SharedConnection {
+             .lock()
+             .unwrap_or_else(|e| e.into_inner())
+             .clone()
+-            .map(|observer| (observer, std::time::Instant::now()))
++            .map(|observer| (observer, web_time::Instant::now()))
+     }
+ 
+     pub(crate) fn lock(&self) -> StorageResult<ConnectionGuard<'_>> {
+@@ -1601,7 +1601,7 @@ pub(crate) fn finish_account_open(
+     apply_operational_pragmas(&connection, &options)?;
+     crate::base::text_search::register_search_functions(&connection).storage()?;
+     connection.set_prepared_statement_cache_capacity(PREPARED_STATEMENT_CACHE_CAPACITY);
+-    let migration_started = std::time::Instant::now();
++    let migration_started = web_time::Instant::now();
+     let migrations_applied = migrations::run_all_observed(&mut connection, observer)?;
+     let migration_duration = migration_started.elapsed();
+     create_connection_tables(&connection)?;
+@@ -2252,10 +2252,10 @@ mod tests {
+     /// Waits until `count` threads are parked for the connection's
+     /// transaction slot, and fails rather than waiting forever.
+     fn wait_until_parked(connection: &SharedConnection, count: usize) {
+-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
++        let deadline = web_time::Instant::now() + Duration::from_secs(10);
+         while connection.inner.transaction_waiters.load(Ordering::SeqCst) < count {
+             assert!(
+-                std::time::Instant::now() < deadline,
++                web_time::Instant::now() < deadline,
+                 "{count} thread(s) never parked for the transaction slot"
+             );
+             std::thread::yield_now();
+@@ -3273,8 +3273,8 @@ mod tests {
+             result
+         });
+ 
+-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+-        while !connection.is_closed() && std::time::Instant::now() < deadline {
++        let deadline = web_time::Instant::now() + Duration::from_secs(1);
++        while !connection.is_closed() && web_time::Instant::now() < deadline {
+             std::thread::yield_now();
+         }
+         assert!(
+diff --git a/crates/storage-sqlite/src/base/migrations.rs b/crates/storage-sqlite/src/base/migrations.rs
+index 2a41f7f1b..15140fe33 100644
+--- a/crates/storage-sqlite/src/base/migrations.rs
++++ b/crates/storage-sqlite/src/base/migrations.rs
+@@ -1851,7 +1851,8 @@ mod tests {
+     use std::sync::Arc;
+     use std::sync::atomic::{AtomicBool, Ordering};
+     use std::thread;
+-    use std::time::{Duration, Instant};
++    use std::time::Duration;
++    use web_time::Instant;
+ 
+     const CRASH_CHILD_ENV: &str = "MDK_STORAGE_TEST_CRASH_CHILD";
+ 
+@@ -2845,8 +2846,8 @@ mod tests {
+             .stderr(Stdio::piped())
+             .spawn()
+             .unwrap();
+-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+-        while !ready_file.exists() && std::time::Instant::now() < deadline {
++        let deadline = web_time::Instant::now() + Duration::from_secs(30);
++        while !ready_file.exists() && web_time::Instant::now() < deadline {
+             if child.try_wait().unwrap().is_some() {
+                 break;
+             }
+diff --git a/crates/storage-sqlite/src/cross/migrated_template.rs b/crates/storage-sqlite/src/cross/migrated_template.rs
+index 3544c9f6e..ca3c7b7b3 100644
+--- a/crates/storage-sqlite/src/cross/migrated_template.rs
++++ b/crates/storage-sqlite/src/cross/migrated_template.rs
+@@ -270,7 +270,7 @@ mod tests {
+     /// Wait until the wall clock is past the second it reads now, so values
+     /// drawn from `strftime('%s', 'now')` before and after the call differ.
+     fn wait_for_the_next_second() {
+-        let now = std::time::SystemTime::now()
++        let now = web_time::SystemTime::now()
+             .duration_since(UNIX_EPOCH)
+             .unwrap();
+         std::thread::sleep(
+diff --git a/crates/storage-sqlite/src/media_store_bench.rs b/crates/storage-sqlite/src/media_store_bench.rs
+index 1c1f5c9b2..828fbe4b4 100644
+--- a/crates/storage-sqlite/src/media_store_bench.rs
++++ b/crates/storage-sqlite/src/media_store_bench.rs
+@@ -37,7 +37,8 @@
+ use std::fs::File;
+ use std::io::{Cursor, Write};
+ use std::path::{Path, PathBuf};
+-use std::time::{Duration, Instant};
++use std::time::Duration;
++    use web_time::Instant;
+ 
+ use sha2::{Digest, Sha256};
+ 
+diff --git a/crates/storage-sqlite/src/protocol/storage/groups.rs b/crates/storage-sqlite/src/protocol/storage/groups.rs
+index 1d621159b..260fd8b32 100644
+--- a/crates/storage-sqlite/src/protocol/storage/groups.rs
++++ b/crates/storage-sqlite/src/protocol/storage/groups.rs
+@@ -365,8 +365,8 @@ mod tests {
+         route_id: [u8; 32],
+         event_id: [u8; 32],
+     ) {
+-        let now = std::time::SystemTime::now()
+-            .duration_since(std::time::UNIX_EPOCH)
++        let now = web_time::SystemTime::now()
++            .duration_since(web_time::UNIX_EPOCH)
+             .unwrap()
+             .as_secs();
+         store
+diff --git a/crates/storage-sqlite/src/protocol/storage/messages.rs b/crates/storage-sqlite/src/protocol/storage/messages.rs
+index e007d5c26..f1dd020dd 100644
+--- a/crates/storage-sqlite/src/protocol/storage/messages.rs
++++ b/crates/storage-sqlite/src/protocol/storage/messages.rs
+@@ -1847,7 +1847,7 @@ mod tests {
+                 for repetition in 0..12 {
+                     for mode in [repetition % 2, 1 - repetition % 2] {
+                         super::FULL_MESSAGE_READS.with(|stats| stats.set((0, 0)));
+-                        let start = std::time::Instant::now();
++                        let start = web_time::Instant::now();
+                         let count = if mode == 0 {
+                             store
+                                 .list_messages_in_states(
+@@ -2228,7 +2228,7 @@ mod tests {
+         let mut measurements = Vec::new();
+         for sql in [legacy_sql, production_sql.as_str()] {
+             let mut statement = conn.prepare(sql).unwrap();
+-            let start = std::time::Instant::now();
++            let start = web_time::Instant::now();
+             for _ in 0..20 {
+                 conn.execute_batch("SAVEPOINT bench").unwrap();
+                 assert_eq!(
+@@ -2258,7 +2258,7 @@ mod tests {
+         use rusqlite::StatementStatus;
+         use rusqlite::trace::{TraceEvent, TraceEventCodes};
+         use std::sync::Mutex;
+-        use std::time::Instant;
++        use web_time::Instant;
+ 
+         // Measure the statement production runs, captured from a real listing.
+         static LISTING_SQL: Mutex<String> = Mutex::new(String::new());
+diff --git a/crates/storage-sqlite/src/shared/assurance_tests.rs b/crates/storage-sqlite/src/shared/assurance_tests.rs
+index 0b8e3bf24..ab7f4feb9 100644
+--- a/crates/storage-sqlite/src/shared/assurance_tests.rs
++++ b/crates/storage-sqlite/src/shared/assurance_tests.rs
+@@ -278,12 +278,12 @@ fn interrupted_shared_upgrade_recovers_in_delete_and_wal_modes() {
+         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+             .args(["--exact", "shared::migrations::assurance_tests::interrupted_shared_upgrade_recovers_in_delete_and_wal_modes", "--nocapture"])
+             .env(CHILD_PATH, &path).spawn().unwrap();
+-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
++        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(20);
+         let status = loop {
+             if let Some(status) = child.try_wait().unwrap() {
+                 break status;
+             }
+-            if std::time::Instant::now() >= deadline {
++            if web_time::Instant::now() >= deadline {
+                 child.kill().unwrap();
+                 child.wait().unwrap();
+                 panic!("interrupted-upgrade child exceeded its deadline");

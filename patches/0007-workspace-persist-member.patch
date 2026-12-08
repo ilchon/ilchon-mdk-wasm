@@ -1,0 +1,13 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 0afbecf09..eaf63001b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -29,6 +29,8 @@ members = [
+     "crates/marmot-uniffi-macros",
+     "crates/marmot-c",
+     "crates/cli",
++    "crates/mdk-wasm-spike",
++    "crates/mdk-wasm-persist",
+     "integrations/terminal-harness",
+     "integrations/claude/marmot",
+     "integrations/codex/marmot",

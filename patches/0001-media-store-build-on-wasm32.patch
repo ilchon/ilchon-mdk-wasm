@@ -1,0 +1,153 @@
+diff --git a/crates/media-store/Cargo.toml b/crates/media-store/Cargo.toml
+index 7c8515259..b2e3bf08c 100644
+--- a/crates/media-store/Cargo.toml
++++ b/crates/media-store/Cargo.toml
+@@ -8,15 +8,22 @@ description = "Encrypted per-file media store for Marmot accounts: file format a
+ 
+ [dependencies]
+ fs-private.workspace = true
+-fs4.workspace = true
+ hex.workspace = true
+ hkdf.workspace = true
+-openssl.workspace = true
+ sha2.workspace = true
+ thiserror.workspace = true
+ tracing.workspace = true
+ zeroize.workspace = true
+ 
++# wasm-spike: OpenSSL and fs4 (rustix/errno) do not build for wasm32-unknown-unknown.
++[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
++fs4.workspace = true
++openssl.workspace = true
++
++[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
++chacha20poly1305.workspace = true
++getrandom = { version = "0.2", features = ["js"] }
++
+ [target.'cfg(target_vendor = "apple")'.dependencies]
+ libc.workspace = true
+ 
+diff --git a/crates/media-store/src/disk.rs b/crates/media-store/src/disk.rs
+index a20ab3196..cb4ba14cb 100644
+--- a/crates/media-store/src/disk.rs
++++ b/crates/media-store/src/disk.rs
+@@ -83,7 +83,15 @@ impl DiskPolicy {
+ 
+ /// Free bytes on the volume holding `path`.
+ pub fn free_space(path: &Path) -> std::io::Result<u64> {
+-    fs4::available_space(path)
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
++    {
++        fs4::available_space(path)
++    }
++    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++    {
++        let _ = path;
++        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/media-store/src/format.rs b/crates/media-store/src/format.rs
+index 3f4c5c4b5..379f19044 100644
+--- a/crates/media-store/src/format.rs
++++ b/crates/media-store/src/format.rs
+@@ -29,7 +29,9 @@
+ use std::io::{self, Read, Seek, SeekFrom, Write};
+ 
+ use hkdf::Hkdf;
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ use openssl::cipher::Cipher;
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ use openssl::cipher_ctx::CipherCtx;
+ use sha2::Sha256;
+ use zeroize::Zeroizing;
+@@ -153,11 +155,13 @@ fn segment_nonce(index: u64, last: bool) -> [u8; 12] {
+ }
+ 
+ /// One OpenSSL context per reader or writer, reinitialized per segment.
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ struct SegmentCipher {
+     key: Zeroizing<[u8; 32]>,
+     context: CipherCtx,
+ }
+ 
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ impl SegmentCipher {
+     fn new(key: &PayloadKey) -> MediaFormatResult<Self> {
+         Ok(Self {
+@@ -222,6 +226,59 @@ impl SegmentCipher {
+     }
+ }
+ 
++/// wasm-spike: the same IETF ChaCha20-Poly1305 (12-byte nonce, no AAD,
++/// detached 16-byte tag) through RustCrypto, because OpenSSL does not build
++/// for wasm32-unknown-unknown.
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++struct SegmentCipher {
++    key: Zeroizing<[u8; 32]>,
++}
++
++#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++impl SegmentCipher {
++    fn new(key: &PayloadKey) -> MediaFormatResult<Self> {
++        Ok(Self { key: key.0.clone() })
++    }
++
++    fn seal(
++        &mut self,
++        index: u64,
++        last: bool,
++        segment: &mut [u8],
++    ) -> MediaFormatResult<[u8; TAG_BYTES]> {
++        use chacha20poly1305::aead::{AeadInPlace, KeyInit};
++        let cipher = chacha20poly1305::ChaCha20Poly1305::new(self.key.as_ref().into());
++        let nonce = segment_nonce(index, last);
++        let tag = cipher
++            .encrypt_in_place_detached((&nonce).into(), &[], segment)
++            .map_err(|_| MediaFormatError::Backend)?;
++        Ok(tag.into())
++    }
++
++    fn open(
++        &mut self,
++        index: u64,
++        last: bool,
++        segment: &mut [u8],
++        tag: &[u8],
++    ) -> MediaFormatResult<()> {
++        use chacha20poly1305::aead::{AeadInPlace, KeyInit};
++        if tag.len() != TAG_BYTES {
++            segment.fill(0);
++            return Err(MediaFormatError::Authentication);
++        }
++        let cipher = chacha20poly1305::ChaCha20Poly1305::new(self.key.as_ref().into());
++        let nonce = segment_nonce(index, last);
++        let result = cipher
++            .decrypt_in_place_detached((&nonce).into(), &[], segment, tag.into())
++            .map_err(|_| MediaFormatError::Authentication);
++        if result.is_err() {
++            segment.fill(0);
++        }
++        result
++    }
++}
++
+ /// Segment count and plaintext length implied by a payload's byte length.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ struct PayloadLayout {
+diff --git a/crates/media-store/src/store.rs b/crates/media-store/src/store.rs
+index 273e02020..75774e17c 100644
+--- a/crates/media-store/src/store.rs
++++ b/crates/media-store/src/store.rs
+@@ -249,7 +249,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+ 
+ fn random<const N: usize>() -> MediaResult<[u8; N]> {
+     let mut bytes = [0; N];
++    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+     openssl::rand::rand_bytes(&mut bytes).map_err(|_| MediaError::Random)?;
++    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
++    getrandom::getrandom(&mut bytes).map_err(|_| MediaError::Random)?;
+     Ok(bytes)
+ }
+ 
