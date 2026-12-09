@@ -54,6 +54,6 @@ Distribution measurements from the verified build (uncompressed bytes):
 
 Each variant includes `info.json`, `SHA256SUMS` and TypeScript declarations. The JavaScript and wasm files need no additional JavaScript module. Embedded build paths are remapped before publication checks.
 
-Validation covers host invariants, Node wasm smoke tests, two identities exchanging ten messages, snapshot reopening, external account signing and DIFF-02. The padded `wire_notice.json` fixture comparison and DIFF-01/03–08 remain unverified. The Dart integration harness is maintained separately.
+Validation covers host invariants, Node wasm smoke tests, two identities exchanging ten messages, snapshot reopening, external account signing and DIFF-02. Tests named `fi_<n>_...` in `tests/invariants.rs` are the numbered host invariants; the rest of each name says what it checks. The padded `wire_notice.json` fixture comparison remains unverified, and DIFF-02 is the only native comparison scenario implemented so far. The Dart integration harness is maintained separately.
 
 MIT licensed; NOTICE preserves upstream attribution.

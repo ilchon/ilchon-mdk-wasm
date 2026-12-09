@@ -25,4 +25,4 @@ assert.equal(call('info').code, 'closed');
 assert.equal(call('close').ok, true);
 f.free();
 assert.ok(wasm.memory.buffer.byteLength > 0);
-console.log('WASM F01/F02/F05 + FI-44: PASS');
+console.log('WASM info/open/sign_complete/close + clock restore: PASS');

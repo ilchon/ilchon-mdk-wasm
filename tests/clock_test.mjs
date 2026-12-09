@@ -8,4 +8,4 @@ assert.throws(() => withClock(12, () => { throw new Error('expected'); }));
 assert.equal(Date.now, original);
 assert.equal(withClock(13, () => withClock(14, () => Date.now())), 14);
 assert.equal(Date.now, original);
-console.log('FI-44 normal/error/nested: PASS');
+console.log('clock restore normal/error/nested: PASS');
