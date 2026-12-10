@@ -1,0 +1,52 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Toolchain
+        run: rustup show
+      - name: Install ripgrep
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+          rg --version
+      - uses: actions/cache@v4
+        id: wasm-bindgen-cache
+        with:
+          path: ${{ runner.temp }}/wasm-bindgen
+          key: wasm-bindgen-cli-0.2.118-${{ runner.os }}-${{ runner.arch }}-rust-1.97.1
+      - name: Install wasm-bindgen
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.118 --root "$RUNNER_TEMP/wasm-bindgen"
+      - name: Add wasm-bindgen to PATH
+        run: echo "$RUNNER_TEMP/wasm-bindgen/bin" >> "$GITHUB_PATH"
+      - run: bash tool/prepare_mdk.sh
+      - run: cargo test --locked
+      - run: cargo test --locked --features conformance
+      - run: bash tool/check_seam.sh
+      - run: bash tool/build_wasm.sh
+      - run: bash tool/build_wasm.sh --conformance
+      - run: node tests/wasm_smoke.mjs
+      - run: cargo build --locked --example test_signer
+      - run: node tests/wasm_journey.mjs
+      - run: bash tool/diff.sh DIFF-02
