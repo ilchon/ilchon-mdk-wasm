@@ -601,3 +601,5 @@ impl Facade {
         self.call("set_clock_ms", input)
     }
 }
+
+compile_error!("CI validation fixture");
