@@ -1,4 +1,5 @@
 # MDK JSON facade
+<!-- Pull request validation example. -->
 
 A synchronous JSON boundary for MDK v0.17.0. Relay connections, durable storage and account signing belong to the caller. Account private keys never enter the browser module.
 
