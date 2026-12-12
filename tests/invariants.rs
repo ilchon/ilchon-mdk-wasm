@@ -361,6 +361,70 @@ fn fi_9_recall_cancels_queued_app() {
 }
 
 #[test]
+fn queued_app_is_not_republished_after_ack() {
+    let (mut f, _) = ready();
+    let room = empty_room(&mut f);
+    let commit = ok(&mut f, "room_self_update", json!({"room_id":room}));
+    let sent = send(&mut f, &room, "queued publication");
+    assert_eq!(sent["queued"], true);
+    let app_event_id = &sent["app_event_id"];
+
+    let at = now();
+    let commit_id = &commit["obligations"][0]["id"];
+    begin(&mut f, commit_id, at);
+    report(&mut f, commit_id, json!({"result":"accepted"}), at);
+    let at = at + 10000;
+    let advanced = ok(&mut f, "advance", json!({"room_id":room,"now_ms":at}));
+    let app = advanced["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|obligation| &obligation["app_event_id"] == app_event_id)
+        .expect("advance must stage the queued app");
+    let app_obligation_id = &app["id"];
+
+    assert_eq!(
+        begin(&mut f, app_obligation_id, at)["targets"][0]["held"],
+        false
+    );
+    report(&mut f, app_obligation_id, json!({"result":"unknown"}), at);
+    let at = at + 30000;
+    begin(&mut f, app_obligation_id, at);
+    let accepted = report(&mut f, app_obligation_id, json!({"result":"accepted"}), at);
+    assert!(
+        accepted["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|effect| {
+                effect["type"] == "own_published" && &effect["app_event_id"] == app_event_id
+            })
+    );
+    ok(
+        &mut f,
+        "app_published_ack",
+        json!({"event_ids":[app_obligation_id]}),
+    );
+    assert!(
+        obs(&mut f)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|obligation| &obligation["id"] != app_obligation_id)
+    );
+
+    ok(&mut f, "advance", json!({"room_id":room,"now_ms":at+10000}));
+    assert!(
+        obs(&mut f)
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|obligation| &obligation["app_event_id"] != app_event_id),
+        "advance staged the same app again after publication was acknowledged"
+    );
+}
+
+#[test]
 fn terminal_app_failure_retires_and_reports_failure() {
     let (mut f, _) = ready();
     let room = empty_room(&mut f);

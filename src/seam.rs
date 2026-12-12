@@ -1263,13 +1263,8 @@ impl EngineHandle {
             .as_ref()?
             .regenerated_queued_intent_for_message(id)
     }
-    pub fn finish_queue(
-        &mut self,
-        group: &GroupId,
-        intent: &MessageId,
-        terminal: bool,
-    ) -> Result<()> {
-        if !terminal || self.em()?.confirm_queued_outbound_intent(intent).is_err() {
+    pub fn finish_queue(&mut self, group: &GroupId, intent: &MessageId) -> Result<()> {
+        if self.em()?.confirm_queued_outbound_intent(intent).is_err() {
             self.em()?.retry_queued_outbound_intent(group, intent);
         }
         Ok(())

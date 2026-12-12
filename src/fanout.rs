@@ -311,13 +311,13 @@ impl Facade {
                 );
             }
         }
-        if let Some((group, intent)) = self.state.queued_by_obligation.remove(&id) {
-            let terminal =
-                outcome.accepted_targets > 0 || (outcome.fanout_complete && !f.possible_exposure());
+        // A pending attempt still owns its queued intent, including across retries.
+        let terminal =
+            outcome.accepted_targets > 0 || (outcome.fanout_complete && !f.possible_exposure());
+        if terminal && let Some((group, intent)) = self.state.queued_by_obligation.remove(&id) {
             self.hm()?.finish_queue(
                 &seam::gid(&group)?,
                 &cgka_traits::MessageId::new(hex_bytes(&intent, None)?),
-                terminal,
             )?;
         }
         Ok(effects)
