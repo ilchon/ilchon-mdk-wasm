@@ -6,6 +6,9 @@ The engine is pinned to `4df811aea99269b437a6023be9446a5141e93cbe`, OpenMLS to `
 
 The browser build uses Python 3.12+ and Cargo's crates.io archive cache. It verifies the pinned `sqlite-wasm-rs` archive and builds a local copy without SQLite's file URI option for disabling VFS locks. Regular file locking stays enabled. In-memory databases, the native dependency and the SQLite image format are unchanged.
 
+For test selection, review steps and changes shared with the app, see
+[Contributing](CONTRIBUTING.md).
+
 Build and verify:
 
 ```sh
