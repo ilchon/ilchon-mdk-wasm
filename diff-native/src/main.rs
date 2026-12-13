@@ -1,3 +1,5 @@
+mod commit;
+
 use cgka_traits::engine::{CreateGroupRequest, SendIntent};
 use cgka_traits::*;
 use marmot_session::{
@@ -280,15 +282,22 @@ fn main() {
         .find(|w| w[0] == "--scenario")
         .map(|w| w[1].as_str())
         .unwrap_or("DIFF-02");
-    assert_eq!(scenario, "DIFF-02", "only DIFF-02 is implemented");
     let trace = if args.iter().any(|a| a == "--facade") {
+        assert_eq!(scenario, "DIFF-02", "only DIFF-02 supports --facade");
         facade()
     } else {
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
             .unwrap()
-            .block_on(native())
+            .block_on(async {
+                match scenario {
+                    "DIFF-01" => commit::replica_recovers().await,
+                    "DIFF-02" => native().await,
+                    "DIFF-05" => commit::queued_application().await,
+                    _ => panic!("unsupported comparison scenario: {scenario}"),
+                }
+            })
     };
     let output = args
         .windows(2)

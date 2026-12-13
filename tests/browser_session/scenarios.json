@@ -1,0 +1,13 @@
+{
+  "start_ms": 1800000000000,
+  "DIFF-01": {
+    "relays": ["wss://r1.example", "wss://r2.example"],
+    "replies": ["accepted_after_offline", "unreachable", "accepted"],
+    "retry_ms": 5000
+  },
+  "DIFF-05": {
+    "relays": ["wss://r1.example"],
+    "replies": ["no_acknowledgement", "duplicate", "accepted"],
+    "retry_ms": 30000
+  }
+}
