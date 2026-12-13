@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $# == 1 && $1 == --all ]]; then
+  for scenario in DIFF-0{1..8}; do
+    MDK_DIFF_EVIDENCE="${MDK_DIFF_EVIDENCE:-build/diff}/$scenario" bash tool/diff.sh --browser "$scenario"
+  done
+  exit 0
+fi
 if [[ $# == 2 && ( $1 == --scenario || $1 == --browser ) ]]; then
   scenario=$2
 elif [[ $# -le 1 ]]; then
   scenario=${1:-DIFF-02}
 else
-  printf 'usage: bash tool/diff.sh [--scenario|--browser] DIFF-01|DIFF-02|DIFF-03|DIFF-05|DIFF-07\n' >&2
+  printf 'usage: bash tool/diff.sh --all | [--scenario|--browser] DIFF-0[1-8]\n' >&2
   exit 64
 fi
 umask 077
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$PWD/target"}
 case "$scenario" in
-  DIFF-01|DIFF-02|DIFF-03|DIFF-05|DIFF-07) ;;
+  DIFF-0[1-8]) ;;
   *) printf 'unsupported comparison scenario: %s\n' "$scenario" >&2; exit 64 ;;
 esac
 if [[ "$scenario" != DIFF-02 || ${1:-} == --browser ]]; then

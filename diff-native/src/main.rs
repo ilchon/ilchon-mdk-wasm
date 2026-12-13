@@ -1,4 +1,5 @@
 mod commit;
+mod pair;
 
 use cgka_traits::engine::{CreateGroupRequest, SendIntent};
 use cgka_traits::*;
@@ -295,8 +296,11 @@ fn main() {
                     "DIFF-01" => commit::replica_recovers().await,
                     "DIFF-02" => native().await,
                     "DIFF-03" => commit::reopen_before_ack().await,
+                    "DIFF-04" => pair::simultaneous_update().await,
                     "DIFF-05" => commit::queued_application().await,
+                    "DIFF-06" => pair::reopen_invite().await,
                     "DIFF-07" => commit::retry_backoff().await,
+                    "DIFF-08" => pair::deferred_app().await,
                     _ => panic!("unsupported comparison scenario: {scenario}"),
                 }
             })

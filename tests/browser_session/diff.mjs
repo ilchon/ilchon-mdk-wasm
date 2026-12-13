@@ -12,16 +12,19 @@ const cases = {
   'DIFF-01': recoverReplica,
   'DIFF-02': refusedCommit,
   'DIFF-03': reopenBeforeAcknowledgement,
+  'DIFF-04': simultaneousUpdate,
   'DIFF-05': queuedApplication,
+  'DIFF-06': reopenInvite,
   'DIFF-07': retryPossiblyExposed,
+  'DIFF-08': deferredApp,
 };
 if (!Object.hasOwn(cases, scenario) || !output) {
-  throw Error('usage: diff.mjs DIFF-01|DIFF-02|DIFF-03|DIFF-05|DIFF-07 evidence-dir');
+  throw Error('usage: diff.mjs DIFF-0[1-8] evidence-dir');
 }
 
 const fixtures = JSON.parse(await readFile(new URL('scenarios.json', import.meta.url), 'utf8'));
 const { start_ms: startMs } = fixtures;
-const { relays, replies, retry_ms: retryMs, delays_ms: delaysMs } = fixtures[scenario];
+const { relays, replies, retry_ms: retryMs, delays_ms: delaysMs, settle_ms: settleMs } = fixtures[scenario];
 const evidence = path.resolve(output);
 const nativePath = path.join(evidence, 'native.jsonl');
 const browserPath = path.join(evidence, 'browser.jsonl');
@@ -59,12 +62,12 @@ const outcomes = {
   duplicate: 'accepted_duplicate',
 };
 
-async function openPage(browser, origin, image = null) {
+async function openPage(browser, origin, image = null, actor = 'A') {
   const page = await browser.newPage();
   try {
     await page.route(url => url.origin !== origin, route => route.abort());
     await page.clock.setFixedTime(nowMs);
-    await page.exposeFunction('fixtureSign', unsigned => sign('sign', { unsigned }));
+    await page.exposeFunction('fixtureSign', unsigned => sign('sign', { actor, unsigned }));
     await page.goto(origin);
     await page.evaluate(async ({ identity, nowMs, image }) => {
       const { default: init, Facade } = await import('/ilchon_mdk_wasm.js');
@@ -89,7 +92,7 @@ async function openPage(browser, origin, image = null) {
         }] });
       }
       globalThis.runDiff = call;
-    }, { identity: sign('public'), nowMs, image });
+    }, { identity: sign('public', { actor }), nowMs, image });
     return page;
   } catch (error) {
     await page.close();
@@ -365,6 +368,195 @@ async function queuedApplication(browser, origin) {
     row('accepted', retry.target, 'duplicate', retry.at), row('confirm', '', 'confirmed', retry.at),
     row('attempt', application.target, 'regenerated_after_commit', application.at, 'O2'),
     row('accepted', application.target, 'published', application.at, 'O2'),
+  ];
+}
+
+function pairRow(actor, kind, value, obligation = '', target = '', delay_ms = 0) {
+  return { actor, delay_ms, kind, obligation, target, value };
+}
+
+async function publish(page, item, kind) {
+  assert.equal(item.kind, kind);
+  const [attempt] = await beginDue(page, item);
+  assert.equal(attempt.reply, 'accepted');
+  const result = await report(page, attempt);
+  if (kind === 'commit') confirm(result.effects, true);
+  return result;
+}
+
+async function openPair(browser, origin, invite = false) {
+  const a = await openPage(browser, origin);
+  const b = await openPage(browser, origin, null, 'B');
+  const { sign_requests: [kp] } = await call(b, 'key_package_publish', {
+    slot_d: 'ab'.repeat(32), targets: relays, created_at: startMs / 1000,
+  });
+  const signed = await call(b, 'sign_complete', { results: [{
+    request_id: kp.request_id, sig: sign('sign', { actor: 'B', unsigned: kp.unsigned }),
+  }] });
+  const event = signed.obligations.find(o => o.kind === 'key_package').event;
+  const inbox_targets = { [sign('public', { actor: 'B' })]: relays };
+  const created = await call(a, 'room_create', {
+    members_kp_events: invite ? [] : [event], name: 'pair-comparison', description: '', relays,
+    inbox_targets: invite ? {} : inbox_targets, created_at: startMs / 1000,
+  });
+  const room = { room_id: created.room_id };
+  if (invite) await checkCommitState(a, room.room_id, 'stable', 0);
+  const staged = invite ? await call(a, 'room_invite', { ...room, kp_events: [event], inbox_targets }) : created;
+  const [request] = staged.sign_requests;
+  assert.equal(request.purpose, 'welcome_wrap');
+  const wrap = sign('wrap', { unsigned: request.unsigned, recipient: request.recipient });
+  const { obligations } = await call(a, 'sign_complete', { results: [{ request_id: request.request_id, wrap }] });
+  if (invite) {
+    assert.deepEqual(obligations.map(o => o.kind), ['commit']);
+    return { a, b, room, wrap, commit: obligations[0] };
+  }
+  await join(a, b, room, await obligation(a, wrap.id));
+  await sameEpoch(a, b, room, 1);
+  return { a, b, room };
+}
+
+async function join(a, b, room, item) {
+  await publish(a, item, 'welcome');
+  const welcome = { wrap_id: item.id, ...sign('unwrap', { actor: 'B', event: item.event }) };
+  assert.equal((await call(b, 'welcome_join', welcome)).room_id, room.room_id);
+  return welcome;
+}
+
+async function sameEpoch(a, b, room, epoch) {
+  const left = await call(a, 'conformance_snapshot', room);
+  const right = await call(b, 'conformance_snapshot', room);
+  assert.equal(left.epoch, epoch);
+  assert.equal(right.epoch, epoch);
+  assert.ok(left.group_context_sha256 && left.group_context_sha256 === right.group_context_sha256);
+  return left.group_context_sha256;
+}
+
+async function selfUpdate(page, actor, room, id, trace) {
+  const { obligations: [commit] } = await call(page, 'room_self_update', room);
+  await publish(page, commit, 'commit');
+  const snapshot = await call(page, 'conformance_snapshot', room);
+  assert.equal(snapshot.epoch, 2);
+  trace.push(pairRow(actor, 'attempt', '', id, 'R1'), pairRow(actor, 'accepted', '', id, 'R1'),
+    pairRow(actor, 'confirm', 'confirmed', id),
+    pairRow(actor, 'epoch', scenario === 'DIFF-04' ? 'staged:2' : 'confirmed:2'));
+  return { event: commit.event, branch: snapshot.group_context_sha256 };
+}
+
+async function advance(page, room) {
+  const wake = (await call(page, 'wake_plan')).find(item => item.room_id === room.room_id);
+  assert.equal(wake.why, 'convergence');
+  assert.ok(wake.due_in_ms > 0 && wake.due_in_ms <= settleMs);
+  await setTime(page, startMs + settleMs);
+  return (await call(page, 'advance', room)).effects;
+}
+
+async function simultaneousUpdate(browser, origin) {
+  const { a, b, room } = await openPair(browser, origin);
+  const trace = [pairRow('A', 'epoch', 'initial:1'), pairRow('B', 'epoch', 'initial:1')];
+  const first = await selfUpdate(a, 'A', room, 'O1', trace);
+  const second = await selfUpdate(b, 'B', room, 'O2', trace);
+  assert.ok(first.branch !== second.branch && first.event.id !== second.event.id);
+  assert.equal((await call(a, 'ingest', { event: second.event })).disposition, 'buffered');
+  assert.equal((await call(b, 'ingest', { event: first.event })).disposition, 'buffered');
+  const aEffects = await advance(a, room);
+  const bEffects = await advance(b, room);
+  const branch = await sameEpoch(a, b, room, 2);
+  const winner = sign('public') < sign('public', { actor: 'B' }) ? 'A' : 'B';
+  assert.ok(branch === (winner === 'A' ? first.branch : second.branch));
+  const rolledBack = effects => effects.filter(e => e.type === 'other' && e.code === 'CommitRolledBack').length;
+  assert.equal(rolledBack(aEffects), 1);
+  assert.equal(rolledBack(bEffects), 1);
+  return [
+    ...trace,
+    pairRow('A', 'disposition', 'other_commit:buffered', 'O2'),
+    pairRow('B', 'disposition', 'other_commit:buffered', 'O1'),
+    pairRow('A', 'retry_due', 'convergence'), pairRow('B', 'retry_due', 'convergence'),
+    pairRow('A', 'effect', 'advance:commit_rolled_back', '', '', settleMs),
+    pairRow('B', 'effect', 'advance:commit_rolled_back', '', '', settleMs),
+    pairRow('A', 'epoch', 'final:2', '', '', settleMs), pairRow('B', 'epoch', 'final:2', '', '', settleMs),
+    pairRow(winner, 'epoch', 'winner:2', '', '', settleMs),
+  ];
+}
+
+async function reopenInvite(browser, origin) {
+  let { a, b, room, wrap, commit } = await openPair(browser, origin, true);
+  async function reopen(page, actor) {
+    const image = await exportImage(page);
+    await page.close();
+    return openPage(browser, origin, image, actor);
+  }
+  await publish(a, commit, 'commit');
+  await checkCommitState(a, room.room_id, 'stable', 1);
+  a = await reopen(a, 'A');
+  await checkCommitState(a, room.room_id, 'stable', 1);
+  const eligible = (await call(a, 'obligations')).filter(o => o.kind === 'welcome');
+  assert.equal(eligible.length, 1);
+  assert.ok(eligible[0].id === wrap.id && eligible[0].event.sig === wrap.sig);
+  const welcome = await join(a, b, room, eligible[0]);
+  a = await reopen(a, 'A');
+  b = await reopen(b, 'B');
+  assert.deepEqual((await call(a, 'obligations')).filter(o => o.kind === 'welcome'), []);
+  const advanced = await call(a, 'advance', room);
+  assert.deepEqual(advanced.obligations.filter(o => o.kind === 'welcome'), []);
+  assert.equal(attempts.filter(t => t.obligation.kind === 'welcome').length, 1);
+  await assert.rejects(call(b, 'welcome_join', welcome), /welcome_join: duplicate/);
+  await sameEpoch(a, b, room, 1);
+  return [
+    pairRow('A', 'epoch', 'initial:0'), pairRow('A', 'effect', 'eligible_welcomes:0'),
+    pairRow('A', 'attempt', '', 'O1', 'R1'), pairRow('A', 'accepted', '', 'O1', 'R1'),
+    pairRow('A', 'confirm', 'confirmed', 'O1'), pairRow('A', 'epoch', 'confirmed:1'),
+    pairRow('A', 'lifecycle', 'reopened'), pairRow('A', 'epoch', 'reopened:1'),
+    pairRow('A', 'effect', 'eligible_welcomes:1'),
+    pairRow('A', 'attempt', '', 'O2', 'R1'), pairRow('A', 'accepted', '', 'O2', 'R1'),
+    pairRow('A', 'effect', 'published_welcomes:1'), pairRow('B', 'effect', 'welcome_join:joined', 'O2'),
+    pairRow('A', 'lifecycle', 'reopened'), pairRow('B', 'lifecycle', 'reopened'),
+    pairRow('A', 'effect', 'published_welcomes:0'), pairRow('A', 'effect', 'eligible_welcomes:0'),
+    pairRow('B', 'disposition', 'welcome_duplicate:duplicate', 'O2'),
+    pairRow('A', 'epoch', 'final:1'), pairRow('B', 'epoch', 'final:1'),
+  ];
+}
+
+async function deferredApp(browser, origin) {
+  const { a, b, room } = await openPair(browser, origin);
+  const trace = [pairRow('A', 'epoch', 'initial:1'), pairRow('B', 'epoch', 'initial:1')];
+  const commit = await selfUpdate(a, 'A', room, 'O1', trace);
+  const content = 'next-epoch-message';
+  const sent = await call(a, 'app_send', { ...room, kind: 9, content, tags: [], created_at: startMs / 1000 });
+  assert.equal(sent.queued, false);
+  const [app] = sent.obligations;
+  assert.ok(app.id !== commit.event.id);
+  const published = await publish(a, app, 'app');
+  const own = published.effects.filter(e => e.type === 'own_published');
+  assert.equal(own.length, 1);
+  assert.ok(own[0].app_event_id === sent.app_event_id);
+  const delivered = effects => effects.filter(e => e.type === 'delivered');
+  const early = await call(b, 'ingest', { event: app.event });
+  assert.equal(early.disposition, 'deferred');
+  assert.equal(delivered(early.effects).length, 0);
+  assert.equal((await call(b, 'conformance_snapshot', room)).epoch, 1);
+  const buffered = await call(b, 'ingest', { event: commit.event });
+  assert.equal(buffered.disposition, 'buffered');
+  assert.equal(delivered(buffered.effects).length, 0);
+  const messages = delivered(await advance(b, room));
+  assert.equal(messages.length, 1);
+  const [message] = messages;
+  assert.ok(message.room_id === room.room_id && message.app_event_id === sent.app_event_id);
+  assert.ok(message.sender === sign('public'));
+  assert.deepEqual([message.kind, message.content, message.epoch], [9, content, 2]);
+  const replay = await call(b, 'ingest', { event: app.event });
+  assert.equal(replay.disposition, 'ignored:Duplicate');
+  assert.equal(delivered(replay.effects).length, 0);
+  assert.equal(delivered((await call(b, 'advance', room)).effects).length, 0);
+  await sameEpoch(a, b, room, 2);
+  return [
+    ...trace,
+    pairRow('A', 'attempt', '', 'O2', 'R1'), pairRow('A', 'accepted', '', 'O2', 'R1'),
+    pairRow('A', 'effect', 'own_published', 'O2'),
+    pairRow('B', 'disposition', 'app_first:deferred', 'O2'), pairRow('B', 'epoch', 'app_first:1'),
+    pairRow('B', 'disposition', 'commit:buffered', 'O1'), pairRow('B', 'retry_due', 'convergence'),
+    pairRow('B', 'effect', 'advance:delivered:next-epoch-message:A:2', 'O2', '', settleMs),
+    pairRow('B', 'disposition', 'duplicate:ignored', 'O2', '', settleMs),
+    pairRow('A', 'epoch', 'final:2'), pairRow('B', 'epoch', 'final:2', '', '', settleMs),
   ];
 }
 

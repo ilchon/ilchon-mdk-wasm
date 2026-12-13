@@ -14,10 +14,19 @@
     "replies": ["stored_without_ack", "duplicate"],
     "retry_ms": 30000
   },
+  "DIFF-04": {
+    "relays": ["wss://r1.example"],
+    "replies": ["accepted", "accepted", "accepted"],
+    "settle_ms": 10000
+  },
   "DIFF-05": {
     "relays": ["wss://r1.example"],
     "replies": ["no_acknowledgement", "duplicate", "accepted"],
     "retry_ms": 30000
+  },
+  "DIFF-06": {
+    "relays": ["wss://r1.example"],
+    "replies": ["accepted", "accepted"]
   },
   "DIFF-07": {
     "relays": ["wss://r1.example"],
@@ -28,5 +37,10 @@
     ],
     "retry_ms": 30000,
     "delays_ms": [30000, 60000, 120000, 240000, 480000, 960000, 1920000, 3600000]
+  },
+  "DIFF-08": {
+    "relays": ["wss://r1.example"],
+    "replies": ["accepted", "accepted", "accepted"],
+    "settle_ms": 2000
   }
 }
