@@ -4,6 +4,8 @@ A synchronous JSON boundary for MDK v0.17.0. Relay connections, durable storage 
 
 The engine is pinned to `4df811aea99269b437a6023be9446a5141e93cbe`, OpenMLS to `6100df3fb1d8c3eeab53e349fcbd621f98c44fe2`, Rust to 1.97.1 and wasm-bindgen to 0.2.118. Browser patches 0001–0007 apply in order; patch 0004 excludes Cargo.toml and patch 0007 supplies its workspace members. The two generated workspace placeholders contain no implementation and are not dependencies of the facade.
 
+The browser build uses Python 3.12+ and Cargo's crates.io archive cache. It verifies the pinned `sqlite-wasm-rs` archive and builds a local copy without SQLite's file URI option for disabling VFS locks. Regular file locking stays enabled. In-memory databases, the native dependency and the SQLite image format are unchanged.
+
 Build and verify:
 
 ```sh

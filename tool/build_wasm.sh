@@ -14,7 +14,8 @@ bash tool/check_seam.sh
 # Embedded source locations must remain portable in public artifacts.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=source"
 export CFLAGS_wasm32_unknown_unknown="${CFLAGS_wasm32_unknown_unknown:-} -ffile-prefix-map=${HOME}=source"
-cargo build --locked --release --target wasm32-unknown-unknown "${features[@]}"
+sqlite_config=$(python3 tool/prepare_wasm_sqlite.py)
+cargo build --config "$sqlite_config" --locked --release --target wasm32-unknown-unknown "${features[@]}"
 python3 - "$variant" <<'PY'
 from pathlib import Path
 import shutil
