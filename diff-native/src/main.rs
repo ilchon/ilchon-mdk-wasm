@@ -294,7 +294,9 @@ fn main() {
                 match scenario {
                     "DIFF-01" => commit::replica_recovers().await,
                     "DIFF-02" => native().await,
+                    "DIFF-03" => commit::reopen_before_ack().await,
                     "DIFF-05" => commit::queued_application().await,
+                    "DIFF-07" => commit::retry_backoff().await,
                     _ => panic!("unsupported comparison scenario: {scenario}"),
                 }
             })

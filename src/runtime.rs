@@ -555,7 +555,10 @@ pub(crate) fn fanout_view(f: &OutboundFanout, now: u64) -> Result<ObligationView
             };
             let due = if !status.is_outstanding() {
                 None
-            } else if status == FanoutTargetStatus::NotAttempted {
+            } else if matches!(
+                status,
+                FanoutTargetStatus::NotAttempted | FanoutTargetStatus::Attempting
+            ) {
                 Some(0)
             } else {
                 Some(

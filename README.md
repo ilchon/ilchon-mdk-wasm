@@ -21,15 +21,16 @@ bash tool/diff.sh DIFF-02
 
 `MDK_SOURCE` can name an existing clone. Otherwise preparation clones the public URL in `mdk.pin`. The prepared checkout, build outputs and distribution files are ignored. The native comparison tool has its own manifest and lockfile; from `diff-native/`, run `cargo run -p diff-native -- --scenario DIFF-02 --out <trace.jsonl>`. DIFF-02 currently compares three terminal relay refusals and commit rollback using the original `AccountDeviceRuntime`, its audit records and a scripted adapter.
 
-DIFF-01 and DIFF-05 compare the original `AccountDeviceRuntime` with the conformance facade running in Chromium. They use the same scripted relay replies and clock, and compare normalized native and browser JSONL byte for byte. DIFF-01 checks the secondary relay retry after 5 seconds. DIFF-05 checks reopening the stored queue and publishing its application event once the commit is confirmed after the 30-second retry.
+The following commands compare the original `AccountDeviceRuntime` with the conformance facade running in Chromium. They use the same scripted relay replies and clock, and compare normalized native and browser JSONL byte for byte. DIFF-01 checks the secondary relay retry after 5 seconds. DIFF-02 checks rollback after three refusals. DIFF-03 checks that a commit stored by the relay before an interrupted acknowledgement is sent again with identical bytes after reopening. DIFF-05 checks reopening the stored queue and publishing its application event once the commit is confirmed after the 30-second retry. DIFF-07 checks eight missing acknowledgements, the retry delays up to one hour and a single confirmation.
 
 ```sh
 cargo build --locked --manifest-path diff-native/Cargo.toml --target-dir target
-bash tool/diff.sh --scenario DIFF-01
-bash tool/diff.sh --scenario DIFF-05
+for scenario in DIFF-01 DIFF-02 DIFF-03 DIFF-05 DIFF-07; do
+  bash tool/diff.sh --browser "$scenario" || exit 1
+done
 ```
 
-These two commands use the conformance distribution and the disposable test signer built above. Set `ILCHON_APP_ROOT` to an app checkout containing `tool/e2e_web/runtime.mjs`, and `ILCHON_PLAYWRIGHT_CORE` to its installed Playwright core directory. `E2E_CHROME` can select an installed Chromium binary. Evidence defaults to `build/diff/<scenario>` and can be directed elsewhere with `MDK_DIFF_EVIDENCE`.
+The browser comparisons use the conformance distribution and the disposable test signer built above. Set `ILCHON_APP_ROOT` to an app checkout containing `tool/e2e_web/runtime.mjs`, and `ILCHON_PLAYWRIGHT_CORE` to its installed Playwright core directory. `E2E_CHROME` can select an installed Chromium binary. Evidence defaults to `build/diff/<scenario>` and can be directed elsewhere with `MDK_DIFF_EVIDENCE`.
 
 Each facade method takes one JSON string and returns one JSON string. Use `{}` for methods with no fields. Success is `{"ok":true,"value":...}`; errors carry fixed `code`, `retry` and `detail` fields. Mutations expose `dirty` and `revision`; nullable and array values keep this metadata on the outer envelope. `call(name, json)` is equivalent to the named method.
 
@@ -66,6 +67,6 @@ Distribution measurements from the verified build (uncompressed bytes):
 
 Each variant includes `info.json`, `SHA256SUMS` and TypeScript declarations. The JavaScript and wasm files need no additional JavaScript module. Embedded build paths are remapped before publication checks.
 
-Validation covers host invariants, Node wasm smoke tests, two identities exchanging ten messages, snapshot reopening, external account signing and the DIFF-01, DIFF-02 and DIFF-05 comparisons. Tests named `fi_<n>_...` in `tests/invariants.rs` are the numbered host invariants; the rest of each name says what it checks. The padded `wire_notice.json` fixture comparison remains unverified. The Dart integration harness is maintained separately.
+Validation covers host invariants, Node wasm smoke tests, two identities exchanging ten messages, snapshot reopening, external account signing and the DIFF-01, DIFF-02, DIFF-03, DIFF-05 and DIFF-07 comparisons. Tests named `fi_<n>_...` in `tests/invariants.rs` are the numbered host invariants; the rest of each name says what it checks. The padded `wire_notice.json` fixture comparison remains unverified. The Dart integration harness is maintained separately.
 
 MIT licensed; NOTICE preserves upstream attribution.

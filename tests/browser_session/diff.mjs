@@ -10,15 +10,18 @@ import { pathToFileURL } from 'node:url';
 const [scenario, output] = process.argv.slice(2);
 const cases = {
   'DIFF-01': recoverReplica,
+  'DIFF-02': refusedCommit,
+  'DIFF-03': reopenBeforeAcknowledgement,
   'DIFF-05': queuedApplication,
+  'DIFF-07': retryPossiblyExposed,
 };
 if (!Object.hasOwn(cases, scenario) || !output) {
-  throw Error('usage: diff.mjs DIFF-01|DIFF-05 evidence-dir');
+  throw Error('usage: diff.mjs DIFF-01|DIFF-02|DIFF-03|DIFF-05|DIFF-07 evidence-dir');
 }
 
 const fixtures = JSON.parse(await readFile(new URL('scenarios.json', import.meta.url), 'utf8'));
 const { start_ms: startMs } = fixtures;
-const { relays, replies, retry_ms: retryMs } = fixtures[scenario];
+const { relays, replies, retry_ms: retryMs, delays_ms: delaysMs } = fixtures[scenario];
 const evidence = path.resolve(output);
 const nativePath = path.join(evidence, 'native.jsonl');
 const browserPath = path.join(evidence, 'browser.jsonl');
@@ -50,6 +53,7 @@ function row(kind, target, value, at = startMs, obligation = 'O1') {
 const outcomes = {
   accepted_after_offline: 'accepted',
   unreachable: 'not_sent',
+  blocked: 'rejected',
   accepted: 'accepted',
   no_acknowledgement: 'unknown',
   duplicate: 'accepted_duplicate',
@@ -73,7 +77,7 @@ async function openPage(browser, origin, image = null) {
       }
       const info = call('info', {});
       if (!info.features.includes('conformance')) throw Error('WASM conformance build required');
-      const opened = call('open', { identity_pubkey: identity, state: image, now_ms: nowMs });
+      const opened = call('open', { identity_pubkey: identity, state: image === null ? null : JSON.parse(image), now_ms: nowMs });
       if (opened.hydration_rollbacks.length !== 0) throw Error('unexpected hydration rollback');
       const expectedSignatures = image === null ? 1 : 0;
       if (opened.sign_requests.length !== expectedSignatures) throw Error('unexpected open signature request count');
@@ -96,6 +100,9 @@ async function openPage(browser, origin, image = null) {
 const call = (page, method, input = {}) =>
   page.evaluate(([name, args]) => globalThis.runDiff(name, args), [method, input]);
 
+// Keep the byte array in the browser. Playwright wraps every element when crossing the page boundary.
+const exportImage = page => page.evaluate(() => JSON.stringify(globalThis.runDiff('export_state', {})));
+
 async function setTime(page, nextMs) {
   nowMs = nextMs;
   await page.clock.setFixedTime(nowMs);
@@ -114,7 +121,7 @@ async function startCommit(page) {
   return { roomId, epoch, commit: obligations[0] };
 }
 
-async function beginDue(page, obligation) {
+async function beginDue(page, obligation, keepImage) {
   const targetIndexes = obligation.targets.flatMap((target, index) =>
     target.due_in_ms === 0 ? [index] : []);
   if (targetIndexes.length === 0) return [];
@@ -122,13 +129,16 @@ async function beginDue(page, obligation) {
     obligation_id: obligation.id, target_indexes: targetIndexes,
   });
   assert.equal(started.targets.length, targetIndexes.length);
-  if (started.persist_required) await call(page, 'export_state');
+  if (started.persist_required) {
+    const image = await exportImage(page);
+    keepImage?.(image);
+  }
   return started.targets.map(({ index, refused, held }) => {
     assert.equal(refused, false);
     assert.equal(held, false);
     assert.equal(obligation.targets[index].relay, relays[index]);
     const reply = replies.shift();
-    assert.ok(Object.hasOwn(outcomes, reply), 'unexpected fixture publish');
+    assert.ok(reply === 'stored_without_ack' || Object.hasOwn(outcomes, reply), 'unexpected fixture publish');
     const attempt = {
       index, target: `R${index + 1}`, obligation, reply, at: nowMs,
     };
@@ -138,9 +148,12 @@ async function beginDue(page, obligation) {
 }
 
 function report(page, attempt) {
+  assert.ok(Object.hasOwn(outcomes, attempt.reply), 'publish has no acknowledgement to report');
   return call(page, 'attempt_report', {
     obligation_id: attempt.obligation.id, target_index: attempt.index,
-    outcome: { result: outcomes[attempt.reply] },
+    outcome: attempt.reply === 'blocked'
+      ? { result: 'rejected', prefix: 'blocked' }
+      : { result: outcomes[attempt.reply] },
   });
 }
 
@@ -193,6 +206,102 @@ async function recoverReplica(browser, origin) {
   ];
 }
 
+async function checkCommitState(page, roomId, lifecycle, epoch) {
+  assert.equal((await call(page, 'room', { room_id: roomId })).lifecycle, lifecycle);
+  assert.equal((await call(page, 'conformance_snapshot', { room_id: roomId })).epoch, epoch);
+}
+
+async function refusedCommit(browser, origin) {
+  const page = await openPage(browser, origin);
+  const { roomId, epoch, commit } = await startCommit(page);
+  const pending = await beginDue(page, commit);
+  assert.deepEqual(pending.map(attempt => attempt.target), ['R1', 'R2', 'R3']);
+  const trace = pending.map(attempt => row('attempt', attempt.target, ''));
+  for (const attempt of pending) {
+    assert.equal(attempt.reply, 'blocked');
+    const { effects } = await report(page, attempt);
+    const results = effects.filter(effect => effect.type === 'pending_resolved').map(effect => effect.result);
+    assert.deepEqual(results, attempt === pending.at(-1) ? ['rolled_back'] : []);
+    trace.push(row('failed', attempt.target, attempt.reply));
+    for (const result of results) trace.push(row('rollback', '', result));
+  }
+  await checkCommitState(page, roomId, 'stable', epoch);
+  return trace;
+}
+
+async function reopenBeforeAcknowledgement(browser, origin) {
+  let page = await openPage(browser, origin);
+  const { roomId, epoch, commit } = await startCommit(page);
+  let image;
+  const [first] = await beginDue(page, commit, state => { image = state; });
+  assert.equal(first.reply, 'stored_without_ack');
+  assert.ok(image, 'first attempt must be persisted before sending');
+  // The relay keeps the event while the browser stops before reporting a response.
+  const relayEvents = new Map([[first.obligation.id, first]]);
+  await checkCommitState(page, roomId, 'pending_publish', epoch);
+  await page.close();
+
+  page = await openPage(browser, origin, image);
+  await checkCommitState(page, roomId, 'pending_publish', epoch);
+  const restored = await obligation(page, commit.id);
+  assert.equal(restored.targets[0].due_in_ms, 0);
+  const [retry] = await beginDue(page, restored);
+  assert.equal(retry.reply, 'duplicate');
+  assert.equal(retry.at, first.at);
+  const stored = relayEvents.get(retry.obligation.id);
+  assert.ok(stored, 'relay did not store this event before the browser stopped');
+  sameSignedPublication(stored, retry);
+  confirm((await report(page, retry)).effects, true);
+  await checkCommitState(page, roomId, 'stable', epoch + 1);
+  assert.equal(attempts.length, 2);
+
+  return [
+    row('attempt', first.target, '', first.at),
+    row('lifecycle', '', 'reopened', startMs),
+    row('attempt', retry.target, 'same_signed_bytes', retry.at),
+    row('accepted', retry.target, 'duplicate', retry.at),
+    row('confirm', '', 'confirmed', retry.at),
+  ];
+}
+
+async function retryPossiblyExposed(browser, origin) {
+  const page = await openPage(browser, origin);
+  const { roomId, epoch, commit } = await startCommit(page);
+  const [first] = await beginDue(page, commit);
+  const trace = [row('attempt', first.target, '', first.at)];
+  let attempt = first;
+  assert.equal(delaysMs.length, 8);
+  assert.equal(delaysMs[0], retryMs);
+  for (const expectedDelay of delaysMs) {
+    assert.equal(attempt.reply, 'no_acknowledgement');
+    confirm((await report(page, attempt)).effects, false);
+    await checkCommitState(page, roomId, 'pending_publish', epoch);
+    const [target] = (await obligation(page, commit.id)).targets;
+    const delay = target.due_in_ms;
+    assert.equal(delay, expectedDelay);
+    assert.equal(target.attempts, attempts.length);
+    trace.push(
+      row('failed', attempt.target, 'possibly_exposed', attempt.at),
+      row('retry_due', attempt.target, String(delay), attempt.at),
+    );
+    await setTime(page, attempt.at + delay - 1);
+    assert.deepEqual(await beginDue(page, await obligation(page, commit.id)), []);
+    await setTime(page, attempt.at + delay);
+    [attempt] = await beginDue(page, await obligation(page, commit.id));
+    sameSignedPublication(first, attempt);
+    trace.push(row('attempt', attempt.target, 'same_signed_bytes', attempt.at));
+  }
+  assert.equal(attempt.reply, 'accepted');
+  confirm((await report(page, attempt)).effects, true);
+  await checkCommitState(page, roomId, 'stable', epoch + 1);
+  assert.equal(attempts.length, 9);
+  return [
+    ...trace,
+    row('accepted', attempt.target, '', attempt.at),
+    row('confirm', '', 'confirmed', attempt.at),
+  ];
+}
+
 async function queuedApplication(browser, origin) {
   let page = await openPage(browser, origin);
   const { roomId, epoch, commit } = await startCommit(page);
@@ -215,7 +324,7 @@ async function queuedApplication(browser, origin) {
   assert.equal(attempts.length, 1);
   const delay = (await obligation(page, commit.id)).targets[0].due_in_ms;
   assert.equal(delay, retryMs);
-  const image = await call(page, 'export_state');
+  const image = await exportImage(page);
   await call(page, 'close');
   await page.close();
   page = await openPage(browser, origin, image);

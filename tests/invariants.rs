@@ -33,6 +33,62 @@ fn fi_1_no_orphan_pending() {
     );
 }
 #[test]
+fn interrupted_commit_retries_immediately_after_reopen() {
+    let (mut f, keys) = ready();
+    let room = empty_room(&mut f);
+    let at = now();
+    let epoch = ok(&mut f, "room", json!({"room_id":room}))["epoch"]
+        .as_u64()
+        .unwrap();
+    let update = ok(&mut f, "room_self_update", json!({"room_id":room}));
+    let commit = &update["obligations"][0];
+    let id = &commit["id"];
+    let first = begin(&mut f, id, at);
+    assert_eq!(first["persist_required"], true);
+    assert_eq!(first["targets"][0]["status"], "attempting");
+    let state = ok(&mut f, "export_state", json!({}));
+    let stored_event = commit["event"].to_string();
+    drop(f);
+
+    let mut f = ilchon_mdk_wasm::Facade::new();
+    let opened = ok(
+        &mut f,
+        "open",
+        json!({"state":state,"now_ms":at,"identity_pubkey":keys.public_key().to_hex()}),
+    );
+    assert_eq!(opened["hydration_rollbacks"], json!([]));
+    assert_eq!(
+        ok(&mut f, "room", json!({"room_id":room}))["lifecycle"],
+        "pending_publish"
+    );
+    let restored = obs(&mut f);
+    let retry = &restored[0];
+    assert_eq!(&retry["id"], id);
+    assert_eq!(retry["event"].to_string(), stored_event);
+    assert_eq!(retry["mls"], "pending");
+    assert_eq!(retry["targets"][0]["attempts"], 1);
+    assert_eq!(retry["targets"][0]["due_in_ms"], 0);
+    assert_eq!(begin(&mut f, id, at)["targets"][0]["held"], false);
+    assert_eq!(obs(&mut f)[0]["targets"][0]["attempts"], 2);
+
+    let result = report(&mut f, id, json!({"result":"accepted_duplicate"}), at);
+    let resolutions: Vec<_> = result["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|effect| effect["type"] == "pending_resolved")
+        .collect();
+    assert_eq!(resolutions.len(), 1);
+    assert_eq!(resolutions[0]["result"], "confirmed");
+    assert_eq!(&resolutions[0]["obligation_id"], id);
+    assert_eq!(
+        ok(&mut f, "room", json!({"room_id":room}))["epoch"],
+        epoch + 1
+    );
+    assert_eq!(obs(&mut f), json!([]));
+}
+
+#[test]
 fn fi_2_every_output_staged() {
     let (mut f, _) = ready();
     let room = empty_room(&mut f);

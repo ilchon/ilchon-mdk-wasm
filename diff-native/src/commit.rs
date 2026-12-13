@@ -13,7 +13,7 @@ use marmot_session::{
 use nostr::prelude::Keys;
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::future::poll_fn;
+use std::future::{Future, pending, poll_fn};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,8 +23,9 @@ use storage_sqlite::{SqlCipherKey, SqliteAccountStorage, SqliteStorageOptions};
 
 const ROUTE: [u8; 32] = [1; 32];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reply {
+    StoredWithoutAck,
     Duplicate,
     Accept,
     AcceptAfterOffline,
@@ -36,11 +37,13 @@ struct Attempt {
     relay: String,
     message: cgka_traits::transport::TransportMessage,
     at: u64,
+    reply: Reply,
 }
 
 struct Relay {
     outcomes: VecDeque<Reply>,
     attempts: Vec<Attempt>,
+    stored: Option<cgka_traits::transport::TransportMessage>,
     offline_reported: bool,
     waiting_primary: Option<Waker>,
 }
@@ -88,15 +91,29 @@ impl TransportAdapter for Adapter {
         for endpoint in request.target.endpoints() {
             let reply = {
                 let mut relay = self.relay.lock().unwrap();
+                let reply = relay
+                    .outcomes
+                    .pop_front()
+                    .expect("unexpected relay attempt");
                 relay.attempts.push(Attempt {
                     relay: endpoint.0.clone(),
                     message: request.message.clone(),
                     at: self.clock.0.load(Ordering::Relaxed),
+                    reply,
                 });
-                relay
-                    .outcomes
-                    .pop_front()
-                    .expect("unexpected relay attempt")
+                match reply {
+                    Reply::StoredWithoutAck => {
+                        assert!(relay.stored.replace(request.message.clone()).is_none());
+                    }
+                    Reply::Duplicate => {
+                        if let Some(stored) = &relay.stored {
+                            assert_eq!(stored.id, request.message.id);
+                            assert_eq!(stored.payload, request.message.payload);
+                        }
+                    }
+                    _ => {}
+                }
+                reply
             };
             if matches!(reply, Reply::AcceptAfterOffline) {
                 poll_fn(|context| {
@@ -121,6 +138,7 @@ impl TransportAdapter for Adapter {
                 }
             }
             match reply {
+                Reply::StoredWithoutAck => pending::<()>().await,
                 Reply::Duplicate | Reply::Accept | Reply::AcceptAfterOffline => {
                     report.accepted.push(TransportEndpointReceipt {
                         endpoint: endpoint.clone(),
@@ -183,6 +201,7 @@ type Runtime = AccountDeviceRuntime<Adapter, StaticTransportRouting, FixturePubl
 struct Fixture {
     start_ms: u64,
     retry_ms: u64,
+    delays_ms: Vec<u64>,
     keys: Keys,
     path: PathBuf,
     clock: Arc<Clock>,
@@ -208,6 +227,7 @@ impl Fixture {
                     "accepted" => Reply::Accept,
                     "no_acknowledgement" => Reply::NoAcknowledgement,
                     "duplicate" => Reply::Duplicate,
+                    "stored_without_ack" => Reply::StoredWithoutAck,
                     _ => panic!("unexpected configured relay reply"),
                 });
         let keys = Keys::generate();
@@ -216,12 +236,19 @@ impl Fixture {
         Self {
             start_ms,
             retry_ms: case["retry_ms"].as_u64().unwrap(),
+            delays_ms: case["delays_ms"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|delay| delay.as_u64().unwrap())
+                .collect(),
             keys,
             path,
             clock: Arc::new(Clock(AtomicU64::new(start_ms))),
             relay: Arc::new(Mutex::new(Relay {
                 outcomes: replies.into_iter().collect(),
                 attempts: vec![],
+                stored: None,
                 offline_reported: false,
                 waiting_primary: None,
             })),
@@ -484,5 +511,145 @@ pub(super) async fn queued_application() -> Vec<Value> {
         event["obligation"] = "O2".into();
         trace.push(event);
     }
+    trace
+}
+
+fn single_relay_attempt(fixture: &Fixture, index: usize, reply: Reply) -> Value {
+    let relay = fixture.relay.lock().unwrap();
+    assert_eq!(fixture.endpoints.len(), 1);
+    assert_eq!(relay.attempts.len(), index + 1);
+    let attempt = &relay.attempts[index];
+    let first = &relay.attempts[0];
+    assert_eq!(attempt.relay, fixture.endpoints[0].0);
+    assert_eq!(attempt.reply, reply);
+    assert_eq!(attempt.message.id, first.message.id);
+    assert_eq!(attempt.message.payload, first.message.payload);
+    at(
+        "attempt",
+        "R1",
+        if index == 0 { "" } else { "same_signed_bytes" },
+        attempt.at - fixture.start_ms,
+    )
+}
+
+fn assert_confirmed_once(effects: &AccountDeviceEffects) {
+    assert!(confirmed(effects));
+    assert_eq!(
+        effects
+            .pending
+            .iter()
+            .filter(|result| matches!(result, PendingResolution::Confirmed { .. }))
+            .count(),
+        1
+    );
+}
+
+pub(super) async fn reopen_before_ack() -> Vec<Value> {
+    let fixture = Fixture::new("DIFF-03");
+    let group = fixture.create().await;
+    let mut runtime = fixture.open(Some(&group));
+    let epoch = runtime.group_record(&group).unwrap().epoch.0;
+    {
+        let mut send = std::pin::pin!(runtime.send(SendIntent::SelfUpdate {
+            group_id: group.clone(),
+        }));
+        poll_fn(|context| {
+            assert!(
+                send.as_mut().poll(context).is_pending(),
+                "send completed before the relay acknowledgement"
+            );
+            if fixture.relay.lock().unwrap().stored.is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+    let first = single_relay_attempt(&fixture, 0, Reply::StoredWithoutAck);
+    assert_eq!(runtime.group_record(&group).unwrap().epoch.0, epoch);
+    drop(runtime);
+
+    let mut runtime = fixture.open(Some(&group));
+    assert_eq!(runtime.group_record(&group).unwrap().epoch.0, epoch);
+    assert_eq!(fixture.relay.lock().unwrap().attempts.len(), 1);
+    assert_eq!(
+        runtime.outbound_fanout_retry_delay_ms(&group).unwrap(),
+        Some(0)
+    );
+    let resumed = runtime.advance_convergence(&group).await.unwrap();
+    assert_confirmed_once(&resumed);
+    assert_eq!(runtime.group_record(&group).unwrap().epoch.0, epoch + 1);
+    let retry = single_relay_attempt(&fixture, 1, Reply::Duplicate);
+    let elapsed = retry["delay_ms"].as_u64().unwrap();
+    assert_eq!(elapsed, 0);
+    assert!(fixture.relay.lock().unwrap().outcomes.is_empty());
+    vec![
+        first,
+        at("lifecycle", "", "reopened", 0),
+        retry,
+        at("accepted", "R1", "duplicate", elapsed),
+        at("confirm", "", "confirmed", elapsed),
+    ]
+}
+
+pub(super) async fn retry_backoff() -> Vec<Value> {
+    let fixture = Fixture::new("DIFF-07");
+    assert_eq!(fixture.delays_ms.len(), 8);
+    assert_eq!(fixture.delays_ms[0], fixture.retry_ms);
+    let group = fixture.create().await;
+    let mut runtime = fixture.open(Some(&group));
+    let epoch = runtime.group_record(&group).unwrap().epoch.0;
+    let mut effects = runtime
+        .send(SendIntent::SelfUpdate {
+            group_id: group.clone(),
+        })
+        .await
+        .unwrap();
+    let mut trace = vec![];
+    let mut elapsed = 0;
+    for (index, &delay) in fixture.delays_ms.iter().enumerate() {
+        assert!(!confirmed(&effects));
+        assert_eq!(runtime.group_record(&group).unwrap().epoch.0, epoch);
+        assert!(effects.reports.iter().any(|report| {
+            report.accepted.is_empty()
+                && report.failed.iter().any(|failure| {
+                    failure.endpoint == fixture.endpoints[0]
+                        && failure.kind == TransportEndpointFailureKind::PossiblyExposed
+                })
+        }));
+        let attempt = single_relay_attempt(&fixture, index, Reply::NoAcknowledgement);
+        assert_eq!(attempt["delay_ms"].as_u64(), Some(elapsed));
+        trace.push(attempt);
+        trace.push(at("failed", "R1", "possibly_exposed", elapsed));
+        let retry_delay = runtime
+            .outbound_fanout_retry_delay_ms(&group)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry_delay, delay);
+        trace.push(at("retry_due", "R1", &retry_delay.to_string(), elapsed));
+
+        elapsed += delay;
+        fixture
+            .clock
+            .0
+            .store(fixture.start_ms + elapsed - 1, Ordering::Relaxed);
+        let early = runtime.advance_convergence(&group).await.unwrap();
+        assert!(!confirmed(&early));
+        assert_eq!(fixture.relay.lock().unwrap().attempts.len(), index + 1);
+        fixture
+            .clock
+            .0
+            .store(fixture.start_ms + elapsed, Ordering::Relaxed);
+        effects = runtime.advance_convergence(&group).await.unwrap();
+    }
+    assert_confirmed_once(&effects);
+    assert_eq!(runtime.group_record(&group).unwrap().epoch.0, epoch + 1);
+    let attempt = single_relay_attempt(&fixture, fixture.delays_ms.len(), Reply::Accept);
+    assert_eq!(attempt["delay_ms"].as_u64(), Some(elapsed));
+    assert!(fixture.relay.lock().unwrap().outcomes.is_empty());
+    trace.push(attempt);
+    trace.push(at("accepted", "R1", "", elapsed));
+    trace.push(at("confirm", "", "confirmed", elapsed));
     trace
 }
