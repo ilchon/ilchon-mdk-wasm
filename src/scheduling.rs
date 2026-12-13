@@ -116,6 +116,7 @@ impl Facade {
         let room = input["room_id"].as_str().ok_or_else(Error::bad)?;
         let group = seam::gid(room)?;
         self.hm()?.forget(&group)?;
+        self.state.retained_commits.forget(room);
         self.state.fanouts.retain(|f| f.group_id() != Some(&group));
         self.state
             .obligations

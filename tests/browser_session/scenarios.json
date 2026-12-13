@@ -1,0 +1,46 @@
+{
+  "start_ms": 1800000000000,
+  "DIFF-01": {
+    "relays": ["wss://r1.example", "wss://r2.example"],
+    "replies": ["accepted_after_offline", "unreachable", "accepted"],
+    "retry_ms": 5000
+  },
+  "DIFF-02": {
+    "relays": ["wss://r1.example", "wss://r2.example", "wss://r3.example"],
+    "replies": ["blocked", "blocked", "blocked"]
+  },
+  "DIFF-03": {
+    "relays": ["wss://r1.example"],
+    "replies": ["stored_without_ack", "duplicate"],
+    "retry_ms": 30000
+  },
+  "DIFF-04": {
+    "relays": ["wss://r1.example"],
+    "replies": ["accepted", "accepted", "accepted"],
+    "settle_ms": 10000
+  },
+  "DIFF-05": {
+    "relays": ["wss://r1.example"],
+    "replies": ["no_acknowledgement", "duplicate", "accepted"],
+    "retry_ms": 30000
+  },
+  "DIFF-06": {
+    "relays": ["wss://r1.example"],
+    "replies": ["accepted", "accepted"]
+  },
+  "DIFF-07": {
+    "relays": ["wss://r1.example"],
+    "replies": [
+      "no_acknowledgement", "no_acknowledgement", "no_acknowledgement", "no_acknowledgement",
+      "no_acknowledgement", "no_acknowledgement", "no_acknowledgement", "no_acknowledgement",
+      "accepted"
+    ],
+    "retry_ms": 30000,
+    "delays_ms": [30000, 60000, 120000, 240000, 480000, 960000, 1920000, 3600000]
+  },
+  "DIFF-08": {
+    "relays": ["wss://r1.example"],
+    "replies": ["accepted", "accepted", "accepted"],
+    "settle_ms": 2000
+  }
+}
