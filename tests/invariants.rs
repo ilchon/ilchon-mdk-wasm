@@ -204,6 +204,169 @@ fn fi_16_connectivity_wake() {
     assert_eq!(obs(&mut f)[0]["targets"][0]["attempts"], attempts);
 }
 #[test]
+fn fi_17_retained_commit_lifecycle() {
+    const DAY_MS: u64 = 86_400_000;
+    const RELAYS: [&str; 2] = ["wss://one.example", "wss://two.example"];
+
+    fn accept_one_and_retire(f: &mut ilchon_mdk_wasm::Facade, at: u64) -> (Value, Value, u64) {
+        let room = ok(
+            f,
+            "room_create",
+            json!({
+                "members_kp_events": [], "name": "retained", "description": "",
+                "relays": RELAYS, "inbox_targets": {}, "created_at": at/1000,
+            }),
+        )["room_id"]
+            .clone();
+        let source = ok(f, "room", json!({"room_id":room}))["epoch"]
+            .as_u64()
+            .unwrap();
+        let commit = ok(f, "room_self_update", json!({"room_id":room}))["obligations"][0].clone();
+        let id = &commit["id"];
+        begin(f, id, at);
+        report(f, id, json!({"result":"accepted"}), at);
+        assert_eq!(ok(f, "retained_commits", json!({})), json!([]));
+        ok(
+            f,
+            "attempts_begin",
+            json!({"obligation_id":id,"target_indexes":[1],"now_ms":at}),
+        );
+        ok(
+            f,
+            "attempt_report",
+            json!({
+                "obligation_id":id,"target_index":1,"now_ms":at,
+                "outcome":{"result":"rejected","prefix":"blocked"}
+            }),
+        );
+        assert!(obs(f).as_array().unwrap().is_empty());
+        let retained = ok(f, "retained_commits", json!({}));
+        assert_eq!(
+            retained,
+            json!([{
+                "event_id":id,"room_id":room,"acknowledged_relay":RELAYS[0],"check_at_ms":at+DAY_MS,
+            }])
+        );
+        (room, commit, source)
+    }
+
+    let at = now();
+    let (mut f, keys) = ready();
+    let (room, commit, source) = accept_one_and_retire(&mut f, at);
+    let id = &commit["id"];
+    let mut f = reopen(&mut f, &keys);
+    assert_eq!(
+        ok(&mut f, "retained_commits", json!({}))[0]["event_id"],
+        *id
+    );
+    assert_eq!(
+        ok(
+            &mut f,
+            "republish_same_bytes",
+            json!({
+                "event_id":id,"now_ms":at+DAY_MS-1,
+            })
+        )["staged"],
+        false
+    );
+    let staged = ok(
+        &mut f,
+        "republish_same_bytes",
+        json!({
+            "event_id":id,"targets":RELAYS,"now_ms":at+DAY_MS,
+        }),
+    );
+    assert_eq!(staged["staged"], true);
+    assert_eq!(staged["obligations"][0]["event"], commit["event"]);
+    assert_eq!(staged["obligations"][0]["mls"], "not_applicable");
+    assert_eq!(
+        ok(
+            &mut f,
+            "republish_same_bytes",
+            json!({
+                "event_id":id,"now_ms":at+DAY_MS,
+            })
+        )["staged"],
+        false
+    );
+    begin(&mut f, id, at + DAY_MS);
+    report(
+        &mut f,
+        id,
+        json!({"result":"accepted_duplicate"}),
+        at + DAY_MS,
+    );
+    assert_eq!(
+        ok(&mut f, "retained_commits", json!({}))[0]["event_id"],
+        *id
+    );
+    ok(
+        &mut f,
+        "attempts_begin",
+        json!({"obligation_id":id,"target_indexes":[1],"now_ms":at+DAY_MS}),
+    );
+    ok(
+        &mut f,
+        "attempt_report",
+        json!({
+            "obligation_id":id,"target_index":1,"now_ms":at+DAY_MS,"outcome":{"result":"accepted"},
+        }),
+    );
+    assert_eq!(ok(&mut f, "retained_commits", json!({})), json!([]));
+    assert_eq!(
+        ok(&mut f, "room", json!({"room_id":room}))["epoch"],
+        source + 1
+    );
+
+    let (mut f, _) = ready();
+    let (room, _, source) = accept_one_and_retire(&mut f, at);
+    ok(
+        &mut f,
+        "peer_progress_seen",
+        json!({"room_id":room,"epoch":source}),
+    );
+    assert_eq!(
+        ok(&mut f, "retained_commits", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    ok(
+        &mut f,
+        "peer_progress_seen",
+        json!({"room_id":room,"epoch":source+1}),
+    );
+    assert_eq!(ok(&mut f, "retained_commits", json!({})), json!([]));
+
+    let (mut f, keys) = ready();
+    let (_, commit, _) = accept_one_and_retire(&mut f, at);
+    assert_eq!(
+        ok(&mut f, "retained_commits", json!({"now_ms":at+7*DAY_MS-1}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        ok(
+            &mut f,
+            "republish_same_bytes",
+            json!({
+                "event_id":commit["id"],"now_ms":at+7*DAY_MS,
+            })
+        )["staged"],
+        false
+    );
+    let mut f = reopen(&mut f, &keys);
+    assert_eq!(ok(&mut f, "retained_commits", json!({})), json!([]));
+
+    let (mut f, _) = ready();
+    let (room, _, _) = accept_one_and_retire(&mut f, at);
+    ok(&mut f, "room_forget", json!({"room_id":room}));
+    assert_eq!(ok(&mut f, "retained_commits", json!({})), json!([]));
+}
+#[test]
 fn fi_18_app_fanout_retires_on_ack() {
     let (mut f, k) = ready();
     let room = empty_room(&mut f);
@@ -451,4 +614,78 @@ fn terminal_app_failure_retires_and_reports_failure() {
         begin(&mut f, &next["obligations"][0]["id"], at)["targets"][0]["held"],
         false
     );
+}
+
+#[test]
+fn fi_17_peer_app_retires_retained_commit() {
+    let (mut a, _, mut b, kb, room) = pair();
+    let source_epoch = ok(&mut a, "room", json!({"room_id":room}))["epoch"]
+        .as_u64()
+        .unwrap();
+    let peer = kb.public_key().to_hex();
+    let receive_peer_app = |a: &mut ilchon_mdk_wasm::Facade, sent: &Value, epoch: u64| {
+        let received = ok(
+            a,
+            "ingest",
+            json!({"event":sent["obligations"][0]["event"]}),
+        );
+        assert_eq!(received["disposition"], "processed");
+        assert!(
+            received["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|effect| effect["type"] == "delivered"
+                    && effect["sender"] == peer
+                    && effect["epoch"] == epoch
+                    && effect["app_event_id"] == sent["app_event_id"])
+        );
+    };
+
+    let before_update = send(&mut b, &room, "before update");
+    let first = &before_update["obligations"][0]["id"];
+    begin(&mut b, first, now());
+    report(&mut b, first, json!({"result":"accepted"}), now());
+    ok(&mut b, "app_published_ack", json!({"event_ids":[first]}));
+    receive_peer_app(&mut a, &before_update, source_epoch);
+
+    let update = ok(&mut a, "room_self_update", json!({"room_id":room}));
+    let commit = &update["obligations"][0];
+    let at = now();
+    begin(&mut a, &commit["id"], at);
+    report(&mut a, &commit["id"], json!({"result":"accepted"}), at);
+    assert_eq!(
+        ok(&mut a, "room", json!({"room_id":room}))["epoch"],
+        source_epoch + 1
+    );
+    let retained = ok(&mut a, "retained_commits", json!({}));
+    assert_eq!(retained.as_array().unwrap().len(), 1);
+    assert_eq!(retained[0]["event_id"], commit["id"]);
+
+    let received = ok(
+        &mut b,
+        "ingest",
+        json!({"event":commit["event"],"now_ms":at}),
+    );
+    assert_eq!(received["disposition"], "buffered");
+    // Commits are selected at convergence, before the reply can use the new epoch.
+    let plan = ok(&mut b, "wake_plan", json!({"now_ms":at}));
+    let due = plan
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["room_id"] == room && row["why"] == "convergence")
+        .unwrap()["due_in_ms"]
+        .as_u64()
+        .unwrap();
+    ok(&mut b, "advance", json!({"room_id":room,"now_ms":at+due}));
+    assert_eq!(
+        ok(&mut b, "room", json!({"room_id":room}))["epoch"],
+        source_epoch + 1
+    );
+    assert_eq!(ok(&mut a, "retained_commits", json!({})), retained);
+
+    let reply = send(&mut b, &room, "after update");
+    receive_peer_app(&mut a, &reply, source_epoch + 1);
+    assert_eq!(ok(&mut a, "retained_commits", json!({})), json!([]));
 }

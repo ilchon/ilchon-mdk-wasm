@@ -1,4 +1,5 @@
 use crate::*;
+use cgka_traits::storage::MessageStorage;
 use cgka_traits::transport_adapter::{
     EventSizeClass, TransportEndpointFailure, TransportEndpointFailureKind,
     TransportEndpointRejectionCategory,
@@ -6,6 +7,52 @@ use cgka_traits::transport_adapter::{
 use cgka_traits::{FanoutMlsState, FanoutTargetStatus, OutboundFanout};
 
 impl Facade {
+    pub(crate) fn do_republish_same_bytes(&mut self, input: Value) -> Result<Value> {
+        let id = input["event_id"].as_str().ok_or_else(Error::bad)?;
+        hex_bytes(id, Some(32))?;
+        let expired = self.state.retained_commits.sweep(self.now_ms);
+        let exists = self
+            .state
+            .fanouts
+            .iter()
+            .any(|row| hex::encode(row.message_id().as_slice()) == id);
+        if !exists {
+            let targets = (!input["targets"].is_null())
+                .then(|| crate::runtime::relay_array(&input["targets"]))
+                .transpose()?
+                .map(|relays| {
+                    relays
+                        .into_iter()
+                        .map(cgka_traits::TransportEndpoint)
+                        .collect()
+                });
+            if let Some(fanout) = self
+                .state
+                .retained_commits
+                .stage(id, targets, self.now_ms)
+                .map_err(|_| Error::bad())?
+            {
+                self.h()?.persist_fanout(&fanout)?;
+                let obligation = crate::runtime::fanout_view(&fanout, self.now_ms)?;
+                self.state.fanouts.push(fanout);
+                return self.dirty(json!({"staged": true, "obligations":[obligation]}));
+            }
+        }
+        if expired {
+            return self.dirty(json!({"staged": false}));
+        }
+        Ok(json!({"staged": false}))
+    }
+
+    pub(crate) fn do_peer_progress_seen(&mut self, input: Value) -> Result<Value> {
+        let room = seam::gid(input["room_id"].as_str().ok_or_else(Error::bad)?)?;
+        let epoch = input["epoch"].as_u64().ok_or_else(Error::bad)?;
+        if self.state.retained_commits.peer_progress(&room, epoch) {
+            return self.dirty(Value::Null);
+        }
+        Ok(Value::Null)
+    }
+
     pub(crate) fn do_attempts_begin(&mut self, input: Value) -> Result<Value> {
         let id = input["obligation_id"].as_str().ok_or_else(Error::bad)?;
         if let Some(origin) = self.state.welcome_origins.get(id) {
@@ -302,6 +349,34 @@ impl Facade {
             if let Some(app) = f.application_message() {
                 effects.push(json!({"id":format!("own_failed:{}",app.app_event_id),"type":"own_failed","room_id":room,"app_event_id":app.app_event_id}));
             }
+        }
+        if f.mls_state() == FanoutMlsState::Confirmed
+            && let Some(origin) = retained_commit::original_commit(f)
+        {
+            let record = self
+                .h()?
+                .store
+                .storage
+                .get_message(origin)
+                .map_err(|_| Error::internal())?;
+            self.state.retained_commits.track_original(
+                f,
+                record.epoch.0,
+                self.now_ms,
+                outcome.fanout_complete,
+            );
+        } else if f.mls_state() == FanoutMlsState::NotApplicable {
+            let accepted = f
+                .request()
+                .target
+                .endpoints()
+                .iter()
+                .zip(f.target_statuses())
+                .filter(|(_, status)| **status == FanoutTargetStatus::Accepted)
+                .map(|(relay, _)| relay.clone());
+            self.state
+                .retained_commits
+                .observe_replication(f.message_id(), accepted);
         }
         if f.mls_state() == FanoutMlsState::Confirmed {
             for refusal in f.refused_targets() {

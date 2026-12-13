@@ -49,6 +49,8 @@ A first open returns a kind-450 `sign_requests` entry. The caller signs its unsi
 
 `export_state` returns a JSON byte array: `IMDK`, a two-byte big-endian format number, the 20-byte MDK commit, and a SQLite image. The caller encrypts and persists it before sending returned obligations. Before each send, call `attempts_begin`; when `persist_required` is true, persist again before sending. Report relay outcomes through `attempt_report`. The module contains no WebSocket or IndexedDB implementation and does not link the Nostr SDK client or `marmot-session` in its browser dependency graph.
 
+When a confirmed commit has only one accepting relay, the facade keeps the original event for up to seven days. `call('retained_commits', '{}')` lists retired entries with `event_id`, `room_id`, `acknowledged_relay` and `check_at_ms`. At or after that time, check the accepting relay for the event. Only after a completed lookup reports it missing, call `republish_same_bytes` with `event_id` and `now_ms`. If `staged` is true, persist the new state before submitting the returned obligations. A second relay acceptance or a peer advancing beyond the source epoch ends retention. The facade observes peer progress from engine events. An adapter that independently verifies peer progress can also report `room_id` and `epoch` through `peer_progress_seen`.
+
 `conformance` adds `conformance_snapshot` and `set_clock_ms`. Release exports omit both. During each browser call the bridge temporarily fixes `Date.now` to the call time, including identity-proof retries, and restores it on return. Engine wall and convergence clocks share that time.
 
 Boundary examples are generated and decoded by `tests/boundary.rs`. Regenerate with `UPDATE_VECTORS=1 cargo test --locked --features conformance --test boundary`. `vectors/boundary.json` contains disposable test identities and randomized cryptographic outputs; it supports cross-language JSON decoding checks rather than byte-for-byte replay of fresh cryptography.
@@ -57,10 +59,10 @@ Distribution measurements from the verified build (uncompressed bytes):
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| release wasm | 15,184,076 | `d694f9d0b86fc9e9ad244f64964f05ffae8d4c154234e277e339a0ae09905bc1` |
-| release JavaScript | 37,394 | `ba5627a8fca4e5b801214bb294d15bee521a97a77c72674a1f1e0cfea6792732` |
-| conformance wasm | 15,237,202 | `6b965e3e322afcf8c373c9f295b1a6c8d8ac0f20a214686a776bad0bb1b90ccb` |
-| conformance JavaScript | 38,614 | `236e29341ff3f98f2d349771bfc110c2a4783cc961940b1595fce8f2e226cb1a` |
+| release wasm | 15,341,739 | `c8b1c8e029a2fd8ba2960d757973744a41c54a0e6ede122a283d33ce6e95887a` |
+| release JavaScript | 38,626 | `28961e6752c2245a923d094f3869d2acc601adf74252e7614aa0c24eee3bb77f` |
+| conformance wasm | 15,395,749 | `c1f29766f7f0b24c745da2b3df1625140764d1331ab968f1fcf7d581d2d51256` |
+| conformance JavaScript | 39,846 | `7d58cdeaa6b15e1ed639ab43672473f43f7936d24b81a7fad89d12418c68ffd0` |
 
 Each variant includes `info.json`, `SHA256SUMS` and TypeScript declarations. The JavaScript and wasm files need no additional JavaScript module. Embedded build paths are remapped before publication checks.
 
