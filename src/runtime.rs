@@ -2,12 +2,14 @@ use crate::*;
 use boundary::{ObligationView, TargetView};
 use cgka_traits::app_event::MarmotAppEvent;
 use cgka_traits::engine::{GroupEvent, SendIntent, SendResult};
+use cgka_traits::message::{MessageState, StoredMessagePayload};
+use cgka_traits::storage::{MessageStorage, OpenMlsContentFilter};
 use cgka_traits::transport::{TransportEnvelope, TransportMessage};
 use cgka_traits::transport_adapter::{
     FanoutMlsState, FanoutTargetStatus, TransportEndpoint, TransportPublishRequest,
     TransportPublishTarget,
 };
-use cgka_traits::types::GroupId;
+use cgka_traits::types::{EpochId, GroupId, MemberId};
 use cgka_traits::{OutboundApplicationMessage, OutboundFanout};
 use sha2::{Digest, Sha256};
 
@@ -375,8 +377,35 @@ impl Facade {
     }
     pub(crate) fn drain_effects(&mut self) -> Result<Value> {
         let events = self.hm()?.em()?.drain_events();
+        let me = self.h()?.e()?.self_id();
         let mut effects = vec![];
         for e in events {
+            let progress = match &e {
+                GroupEvent::MessageReceived {
+                    group_id,
+                    sender,
+                    epoch,
+                    ..
+                } if *sender != me => Some((group_id, epoch.0)),
+                GroupEvent::GroupStateChanged {
+                    group_id,
+                    actor: Some(sender),
+                    epoch,
+                    ..
+                } if *sender != me => Some((group_id, epoch.0.saturating_sub(1))),
+                GroupEvent::EpochChanged { group_id, to, .. } => {
+                    let handle = self.h()?;
+                    to.0.checked_sub(1)
+                        .filter(|parent| {
+                            selected_peer_commit(handle, group_id, EpochId(*parent), &me)
+                        })
+                        .map(|parent| (group_id, parent))
+                }
+                _ => None,
+            };
+            if let Some((room, epoch)) = progress {
+                self.state.retained_commits.peer_progress(room, epoch);
+            }
             match e {
                 GroupEvent::MessageReceived {
                     group_id,
@@ -461,6 +490,51 @@ impl Facade {
     }
 }
 
+fn selected_peer_commit(
+    handle: &seam::EngineHandle,
+    group: &GroupId,
+    parent: EpochId,
+    me: &MemberId,
+) -> bool {
+    let Ok(records) = handle.store.storage.list_openmls_messages_in_states(
+        group,
+        &[MessageState::Processed],
+        parent,
+        OpenMlsContentFilter::Commits,
+    ) else {
+        return false;
+    };
+    let mut records = records.into_iter().filter(|record| record.epoch == parent);
+    let (Some(record), None) = (records.next(), records.next()) else {
+        return false;
+    };
+    let Ok(payload) = StoredMessagePayload::decode(&record.payload) else {
+        return false;
+    };
+    // A pure self-update has no actor effect. Only infer a peer from a canonical
+    // inbound commit with no local-send provenance and exactly one local leaf.
+    payload.as_openmls_wire().is_some()
+        && payload.own_commit_stamp().is_none()
+        && payload.as_exact_transport().is_none()
+        && handle.e().is_ok_and(|engine| {
+            engine
+                .canonical_group_membership(group)
+                .is_ok_and(|membership| {
+                    membership.local_leaf_active
+                        && membership
+                            .member_leaves
+                            .iter()
+                            .filter(|leaf| leaf.member == *me)
+                            .count()
+                            == 1
+                        && membership
+                            .member_leaves
+                            .iter()
+                            .any(|leaf| leaf.member != *me)
+                })
+        })
+}
+
 pub(crate) fn fanout_view(f: &OutboundFanout, now: u64) -> Result<ObligationView> {
     let event: Event = serde_json::from_value(seam::event_value(&f.request().message)?)
         .map_err(|_| Error::internal())?;
@@ -481,7 +555,10 @@ pub(crate) fn fanout_view(f: &OutboundFanout, now: u64) -> Result<ObligationView
             };
             let due = if !status.is_outstanding() {
                 None
-            } else if status == FanoutTargetStatus::NotAttempted {
+            } else if matches!(
+                status,
+                FanoutTargetStatus::NotAttempted | FanoutTargetStatus::Attempting
+            ) {
                 Some(0)
             } else {
                 Some(

@@ -1,6 +1,7 @@
 mod boundary;
 mod fanout;
 mod key_packages;
+mod retained_commit;
 mod runtime;
 mod scheduling;
 mod seam;
@@ -43,6 +44,11 @@ struct State {
     kps: Vec<KeyRecord>,
     #[serde(default)]
     refusals: std::collections::BTreeMap<String, Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "retained_commit::RetainedCommits::is_empty"
+    )]
+    retained_commits: retained_commit::RetainedCommits,
     identity: String,
     revision: u64,
     pending: Vec<Pending>,
@@ -205,6 +211,14 @@ impl Facade {
             "welcome_join" | "welcome_preview" => self.welcome(name, input),
             "ingest" => self.do_ingest(input),
             "obligations" => Ok(json!(self.all_obligations()?)),
+            "retained_commits" => Ok(json!(
+                self.state
+                    .retained_commits
+                    .view(self.now_ms)
+                    .collect::<Vec<_>>()
+            )),
+            "republish_same_bytes" => self.do_republish_same_bytes(input),
+            "peer_progress_seen" => self.do_peer_progress_seen(input),
             "relay_lists_prepare" => self.relay_lists(input),
             "key_package_publish" => self.do_key_package_publish(input),
             "key_package_retire" => self.key_retire(input),
@@ -299,6 +313,7 @@ impl Facade {
             .save(&json!(self.state))
     }
     fn dirty(&mut self, mut value: Value) -> Result<Value> {
+        self.state.retained_commits.sweep(self.now_ms);
         self.state.revision += 1;
         self.persist()?;
         if let Some(object) = value.as_object_mut() {
@@ -585,6 +600,12 @@ impl Facade {
     }
     pub fn commit_refusals_ack(&mut self, input: &str) -> String {
         self.call("commit_refusals_ack", input)
+    }
+    pub fn republish_same_bytes(&mut self, input: &str) -> String {
+        self.call("republish_same_bytes", input)
+    }
+    pub fn peer_progress_seen(&mut self, input: &str) -> String {
+        self.call("peer_progress_seen", input)
     }
     pub fn sign_complete(&mut self, input: &str) -> String {
         self.call("sign_complete", input)
