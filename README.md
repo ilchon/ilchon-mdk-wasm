@@ -69,9 +69,9 @@ Reference measurements for the browser session distribution (uncompressed bytes)
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| release wasm | 17,271,775 | `046f64b15c81363d35f5d1d0652a0218f7ed54bc79d441d4feef7de5057784c6` |
+| release wasm | 17,272,548 | `14661ee998050ccf0d90707a7334f5f13c021a09b80597f3f44eceba08ea1414` |
 | release JavaScript | 45,479 | `fef63eb1fa2aa3ff0a69db87397c1d02e2ea13b0b4409ec690e606b2b93e5f74` |
-| conformance wasm | 17,500,497 | `8fd2fc871066322d28e2c18f3bcea23e3c4326cff810ecdc8d31ee7b03f70be2` |
+| conformance wasm | 17,501,069 | `136be0a050419c3f631e085bdf016acc2c65d3dd89b58bf6b752e06b8759854f` |
 | conformance JavaScript | 46,699 | `83f0771dc1bfb830db91f0a71731d87f9b71744000b0a28e736a1532ef86d637` |
 
 Each variant includes `info.json`, `SHA256SUMS` and TypeScript declarations. The JavaScript and wasm files need no additional JavaScript module. Embedded build paths are remapped before publication checks.
