@@ -85,6 +85,13 @@ impl RoomHistory {
         self.relay(relay);
     }
 
+    pub fn covers(&self, relays: &[String]) -> bool {
+        !relays.is_empty()
+            && relays
+                .iter()
+                .all(|relay| self.relays.get(relay).is_some_and(|row| row.gap.is_none()))
+    }
+
     fn relay(&mut self, relay: &str) -> &mut RelayHistory {
         let since = self.initial_since();
         self.relays.entry(relay.to_owned()).or_insert(RelayHistory {
