@@ -4,14 +4,19 @@ use crate::boundary::{
 use cgka_engine::account_identity_proof::{
     AccountIdentityProofRequest, AccountIdentityProofSigner,
 };
+use cgka_engine::key_package::{KeyPackageMetadata, KeyPackageRequirements};
 use cgka_engine::{Engine, EngineBuilder};
 use cgka_traits::engine::CgkaEngine;
 use cgka_traits::group::ProtocolProfile;
-use cgka_traits::storage::{AccountDeviceSignerStorage, StorageProvider};
+#[cfg(not(target_arch = "wasm32"))]
+use cgka_traits::storage::AccountDeviceSignerStorage;
+use cgka_traits::storage::StorageProvider;
 use nostr::prelude::{PublicKey, Signature};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
-use storage_sqlite::{SqlCipherKey, SqliteAccountStorage};
+#[cfg(not(target_arch = "wasm32"))]
+use storage_sqlite::SqlCipherKey;
+use storage_sqlite::SqliteAccountStorage;
 use transport_nostr_peeler::NostrMlsPeeler;
 
 #[cfg(target_arch = "wasm32")]
@@ -34,6 +39,20 @@ impl universal_time::MonotonicClock for BrowserTime {
 }
 #[cfg(target_arch = "wasm32")]
 universal_time::define_time_provider!(BrowserTime);
+
+/// Names a storage failure while opening the stored session. Only a busy or
+/// closed store is temporary; any other failure recurs on every open of the
+/// same image, so the app offers the confirmed reset for it.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "browser-session")))]
+pub(crate) fn storage_open_reason(error: &cgka_traits::storage::StorageError) -> &'static str {
+    use cgka_traits::storage::StorageError as S;
+    match error {
+        S::Busy(_) | S::Closed(_) => "storage_unavailable",
+        S::Capacity(_) => "storage_full",
+        S::UnsupportedSchemaVersion { .. } => "storage_format",
+        _ => "storage_corrupt",
+    }
+}
 
 pub fn engine_error(e: cgka_traits::error::EngineError) -> Error {
     use cgka_traits::error::EngineError as E;
@@ -89,12 +108,12 @@ pub fn engine_error(e: cgka_traits::error::EngineError) -> Error {
 }
 
 #[derive(Default)]
-struct ProofState {
-    request: Option<SignRequest>,
-    signature: Option<(String, [u8; 64])>,
+pub(crate) struct ProofState {
+    pub(crate) request: Option<SignRequest>,
+    pub(crate) signature: Option<(String, [u8; 64])>,
 }
 
-struct ProofSigner(Arc<Mutex<ProofState>>);
+pub(crate) struct ProofSigner(pub(crate) Arc<Mutex<ProofState>>);
 impl AccountIdentityProofSigner for ProofSigner {
     fn sign_account_identity_proof(
         &self,
@@ -210,7 +229,7 @@ impl Store {
     }
 
     pub fn save(&self, value: &Value) -> Result<()> {
-        self.db.execute("INSERT INTO facade_state VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",[value.to_string()]).map_err(|_|Error::internal())?;
+        self.db.execute("INSERT INTO facade_state VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",[value.to_string()]).map_err(|_|Error::internal())?;
         Ok(())
     }
     pub fn load(&self) -> Result<Option<Value>> {
@@ -225,6 +244,21 @@ impl Store {
         s.map(|s| serde_json::from_str(&s).map_err(|_| Error::state()))
             .transpose()
     }
+
+    #[cfg(all(target_arch = "wasm32", feature = "browser-session"))]
+    pub(crate) fn reclaim_after_ack(&self) -> Result<()> {
+        // Reuse small freelists for normal writes. Reclaim a larger batch
+        // before exporting, including pages released from a legacy image.
+        let free: u32 = self
+            .db
+            .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+            .map_err(|_| Error::internal())?;
+        if free >= 32 {
+            reclaim_free_pages(&self.db)?;
+        }
+        Ok(())
+    }
+
     pub fn image(&self) -> Result<Vec<u8>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -252,6 +286,30 @@ impl Store {
             .map(|b| b.to_vec())
             .map_err(|_| Error::internal())
     }
+}
+
+/// Reclaim unused SQLite pages in an isolated export, preserving table rows and rowids.
+/// Older images without incremental auto-vacuum remain valid and may reclaim no space.
+#[cfg(all(target_arch = "wasm32", feature = "browser-session"))]
+pub(crate) fn reclaim_image(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut db = rusqlite::Connection::open_in_memory().map_err(|_| Error::internal())?;
+    load_image(&mut db, bytes)?;
+    reclaim_free_pages(&db)?;
+    db.serialize("main")
+        .map(|image| image.to_vec())
+        .map_err(|_| Error::internal())
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "browser-session"))]
+fn reclaim_free_pages(db: &rusqlite::Connection) -> Result<()> {
+    db.prepare("PRAGMA incremental_vacuum")
+        .and_then(|mut statement| {
+            // SQLite yields once per reclaimed page. Step through SQLITE_DONE.
+            let mut pages = statement.query([])?;
+            while pages.next()?.is_some() {}
+            Ok(())
+        })
+        .map_err(|_| Error::internal())
 }
 
 fn load_image(db: &mut rusqlite::Connection, bytes: &[u8]) -> Result<()> {
@@ -313,10 +371,7 @@ impl EngineHandle {
                 c.insert(NOSTR_ROUTING_COMPONENT_ID);
                 c
             })
-            .peeler(Box::new(BoundaryPeeler {
-                inner: NostrMlsPeeler::new(),
-                identity: hex::encode(&self.identity),
-            }))
+            .peeler(Box::new(BoundaryPeeler::new(hex::encode(&self.identity))))
             .build();
         match result {
             Ok(mut engine) => {
@@ -377,10 +432,10 @@ pub fn verify_signature(unsigned: &UnsignedEvent, sig: &str) -> Result<()> {
         serde_json::from_value(serde_json::to_value(unsigned).map_err(|_| Error::internal())?)
             .map_err(|_| Error::bad())?;
     let signature = Signature::from_slice(&hex_bytes(sig, Some(64))?).map_err(|_| Error::bad())?;
+    // rust-nostr checks the supplied event ID and signature before returning the event.
     event
         .add_signature(signature)
-        .map_err(|_| Error::bad())?
-        .verify()
+        .map(|_| ())
         .map_err(|_| Error::bad())
 }
 
@@ -402,6 +457,27 @@ pub fn unsigned(
         .finalize_unsigned(PublicKey::from_hex(identity).map_err(|_| Error::bad())?);
     event.ensure_id();
     serde_json::from_str(&event.as_json()).map_err(|_| Error::internal())
+}
+
+#[test]
+fn signature_verification_rejects_stale_ids_and_signatures() {
+    use nostr::prelude::{FinalizeEvent, Keys};
+
+    let keys = Keys::generate();
+    let identity = keys.public_key().to_hex();
+    let original = unsigned(&identity, 1, 10, vec![], "original".into()).unwrap();
+    let sdk_event: nostr::prelude::UnsignedEvent =
+        serde_json::from_value(serde_json::to_value(&original).unwrap()).unwrap();
+    let signature = sdk_event.finalize(&keys).unwrap().sig.to_string();
+    assert!(verify_signature(&original, &signature).is_ok());
+
+    let edited = unsigned(&identity, 1, 10, vec![], "edited".into()).unwrap();
+    let stale_id = UnsignedEvent {
+        id: original.id,
+        ..edited.clone()
+    };
+    assert!(verify_signature(&stale_id, &signature).is_err());
+    assert!(verify_signature(&edited, &signature).is_err());
 }
 
 pub fn key_package_parts(
@@ -452,9 +528,17 @@ use cgka_traits::transport::{
 };
 use cgka_traits::types::{GroupId, MemberId, MessageId};
 
-struct BoundaryPeeler {
+pub(crate) struct BoundaryPeeler {
     inner: NostrMlsPeeler,
     identity: String,
+}
+impl BoundaryPeeler {
+    pub(crate) fn new(identity: String) -> Self {
+        Self {
+            inner: NostrMlsPeeler::new(),
+            identity,
+        }
+    }
 }
 fn malformed() -> PeelerError {
     PeelerError::Malformed("invalid_welcome".into())
@@ -582,6 +666,20 @@ pub fn verified_message(event: &Value) -> Result<TransportMessage> {
     event.to_verified_nostr_event().map_err(|_| Error::bad())?;
     event.to_transport_message().map_err(|_| Error::bad())
 }
+pub(crate) fn direct_room_request(description: String, routing: Vec<u8>) -> CreateGroupRequest {
+    CreateGroupRequest {
+        name: String::new(),
+        description,
+        members: vec![],
+        required_features: vec![],
+        app_components: vec![AppComponentData {
+            component_id: NOSTR_ROUTING_COMPONENT_ID,
+            data: routing,
+        }],
+        initial_admins: vec![],
+    }
+}
+
 pub fn event_value(m: &TransportMessage) -> Result<Value> {
     serde_json::from_slice(&m.payload).map_err(|_| Error::internal())
 }
@@ -716,8 +814,20 @@ impl EngineHandle {
         Ok(())
     }
     pub fn preview(&self, message: TransportMessage) -> Result<Value> {
+        self.store
+            .preview_welcome(&self.identity, message)
+            .map(|(view, _)| view)
+    }
+}
+
+impl Store {
+    pub(crate) fn preview_welcome(
+        &self,
+        identity: &[u8],
+        message: TransportMessage,
+    ) -> Result<(Value, Option<cgka_traits::MemberId>)> {
         enum Probe {
-            Value(Value),
+            Joined(Value, Option<cgka_traits::MemberId>),
             Error(Error),
         }
         impl From<cgka_traits::storage::StorageError> for Probe {
@@ -725,28 +835,95 @@ impl EngineHandle {
                 Self::Error(Error::internal())
             }
         }
-        let result:std::result::Result<(),Probe>=self.store.storage.with_transaction(|_|{
-   let mut probe=EngineBuilder::new(self.store.storage.clone()).identity(self.identity.clone()).supported_app_components({let mut c=cgka_traits::app_components::default_group_components();c.insert(NOSTR_ROUTING_COMPONENT_ID);c}).account_identity_proof_signer(Arc::new(ProofSigner(Arc::default()))).peeler(Box::new(BoundaryPeeler {inner:NostrMlsPeeler::new(),identity:hex::encode(&self.identity)})).build().map_err(|e|Probe::Error(engine_error(e)))?;
-   let id=futures::executor::block_on(probe.join_welcome(message)).map_err(|e|Probe::Error(engine_error(e)))?;
-   let group=self.store.storage.get_group(&id).map_err(Probe::from)?;
-   let routing=probe.app_component(&id,NOSTR_ROUTING_COMPONENT_ID).map_err(|e|Probe::Error(engine_error(e)))?.ok_or_else(||Probe::Error(Error::bad()))?;
-   let routing=decode_nostr_routing_v1(&routing).map_err(|_|Probe::Error(Error::bad()))?;
-   Err(Probe::Value(serde_json::json!({"room_id":hex::encode(id.as_slice()),"epoch":probe.epoch(&id).map_err(|e|Probe::Error(engine_error(e)))?.0,"name":group.name,"description":group.description,"members":group.members.iter().map(|m|hex::encode(m.id.as_slice())).collect::<Vec<_>>(),"admins":probe.admin_pubkeys(&id).map_err(|e|Probe::Error(engine_error(e)))?.iter().map(hex::encode).collect::<Vec<_>>(),"relays":routing.relays,"components":group.required_capabilities.app_components})))
-  });
+
+        let result: std::result::Result<(), Probe> = self.storage.with_transaction(|_| {
+            let mut components = cgka_traits::app_components::default_group_components();
+            components.insert(NOSTR_ROUTING_COMPONENT_ID);
+            let mut probe = EngineBuilder::new(self.storage.clone())
+                .identity(identity.to_vec())
+                .supported_app_components(components)
+                .account_identity_proof_signer(Arc::new(ProofSigner(Arc::default())))
+                .peeler(Box::new(BoundaryPeeler::new(hex::encode(identity))))
+                .build()
+                .map_err(|error| Probe::Error(engine_error(error)))?;
+            let id = futures::executor::block_on(probe.join_welcome(message))
+                .map_err(|error| Probe::Error(engine_error(error)))?;
+            let group = self.storage.get_group(&id).map_err(Probe::from)?;
+            let route = probe
+                .app_component(&id, NOSTR_ROUTING_COMPONENT_ID)
+                .map_err(|error| Probe::Error(engine_error(error)))?
+                .ok_or_else(|| Probe::Error(Error::bad()))?;
+            let route = decode_nostr_routing_v1(&route).map_err(|_| Probe::Error(Error::bad()))?;
+            let epoch = probe.epoch(&id).map_err(|error| Probe::Error(engine_error(error)))?;
+            let admins = probe
+                .admin_pubkeys(&id)
+                .map_err(|error| Probe::Error(engine_error(error)))?;
+            let welcomer = probe.drain_events().into_iter().find_map(|event| match event {
+                cgka_traits::engine::GroupEvent::GroupJoined { group_id, welcomer, .. }
+                    if group_id == id => welcomer,
+                _ => None,
+            });
+            let view = serde_json::json!({
+                "room_id": hex::encode(id.as_slice()),
+                "epoch": epoch.0,
+                "name": group.name,
+                "description": group.description,
+                "members": group.members.iter().map(|m| hex::encode(m.id.as_slice())).collect::<Vec<_>>(),
+                "admins": admins.iter().map(hex::encode).collect::<Vec<_>>(),
+                "relays": route.relays,
+                "components": group.required_capabilities.app_components,
+            });
+            // Roll back the preview, including KeyPackage consumption.
+            Err(Probe::Joined(view, welcomer))
+        });
         match result {
-            Err(Probe::Value(v)) => Ok(v),
-            Err(Probe::Error(e)) => Err(e),
+            Err(Probe::Joined(view, welcomer)) => Ok((view, welcomer)),
+            Err(Probe::Error(error)) => Err(error),
             Ok(()) => Err(Error::internal()),
         }
     }
 }
 
-pub fn key_from_event(event: &Value) -> Result<KeyPackage> {
+#[cfg(any(
+    test,
+    all(
+        target_arch = "wasm32",
+        feature = "browser-session",
+        feature = "conformance"
+    )
+))]
+pub(crate) async fn incompatible_key_package_fixture(
+    store: &Store,
+    member: &MemberId,
+) -> Result<KeyPackage> {
+    // MDK generates the KeyPackage without Nostr routing in a readback copy.
+    let scratch = Store::new(Some(&store.image()?))?;
+    let mut engine = EngineBuilder::new(scratch.storage.clone())
+        .identity(member.as_slice().to_vec())
+        .account_identity_proof_signer(Arc::new(ProofSigner(Arc::default())))
+        .supported_app_components(cgka_traits::app_components::default_group_components())
+        .peeler(Box::new(BoundaryPeeler::new(hex::encode(
+            member.as_slice(),
+        ))))
+        .build()
+        .map_err(engine_error)?;
+    engine.fresh_key_package().await.map_err(engine_error)
+}
+
+fn signed_key_package_event(event: &Value) -> Result<crate::Event> {
     let event: crate::Event = serde_json::from_value(event.clone()).map_err(|_| Error::bad())?;
     verify_signature(&event.unsigned, &event.sig)?;
     if event.unsigned.kind != 30443 {
         return Err(Error::bad());
     }
+    Ok(event)
+}
+
+pub fn key_from_event(event: &Value) -> Result<KeyPackage> {
+    decode_key_package_event(&signed_key_package_event(event)?).map(|(package, _)| package)
+}
+
+fn decode_key_package_event(event: &crate::Event) -> Result<(KeyPackage, KeyPackageMetadata)> {
     let mut kp = KeyPackage::with_source_event_id(
         B64.decode(&event.unsigned.content)
             .map_err(|_| Error::bad())?,
@@ -757,8 +934,18 @@ pub fn key_from_event(event: &Value) -> Result<KeyPackage> {
     if meta.credential_identity_hex != event.unsigned.pubkey {
         return Err(Error::named("kp_incompatible"));
     }
+    let mut references = event
+        .unsigned
+        .tags
+        .iter()
+        .filter(|tag| tag.first().is_some_and(|name| name == "i"));
+    if !matches!(references.next().map(Vec::as_slice), Some([_, value]) if value == &meta.key_package_ref_hex)
+        || references.next().is_some()
+    {
+        return Err(Error::named("i-tag-mismatch"));
+    }
     kp.protocol_profile = meta.protocol_profile;
-    Ok(kp)
+    Ok((kp, meta))
 }
 
 pub fn check_unsigned(r: &UnsignedEvent) -> Result<()> {
@@ -872,23 +1059,107 @@ impl EngineHandle {
         Ok(dropped)
     }
 }
-pub fn kp_report(event: &Value, expected: &str, now_ms: u64) -> Result<Value> {
-    let kp = match key_from_event(event) {
-        Ok(kp) => kp,
-        Err(e) if matches!(e.code, "kp_expired" | "kp_incompatible") => {
-            return Ok(
-                serde_json::json!({"ok":false,"reasons":[e.code],"key_package_ref":null,"not_after":null,"last_resort":false,"components":[]}),
-            );
-        }
-        Err(e) => return Err(e),
-    };
-    let m = cgka_engine::key_package::key_package_metadata(&kp).map_err(engine_error)?;
-    let expired = m.not_after < now_ms / 1000 || m.not_before > now_ms / 1000;
-    let valid = m.credential_identity_hex == expected && !expired;
-    Ok(
-        serde_json::json!({"ok":valid,"reasons":if valid{vec![]}else if expired{vec!["kp_expired"]}else{vec!["kp_incompatible"]},"key_package_ref":m.key_package_ref_hex,"not_after":m.not_after,"last_resort":m.last_resort,"components":m.app_components}),
-    )
+pub(crate) enum KeyPackageCheck {
+    Accepted(KeyPackage, KeyPackageMetadata),
+    Rejected(&'static str, Option<KeyPackageMetadata>),
 }
+
+impl KeyPackageCheck {
+    #[cfg(all(target_arch = "wasm32", feature = "browser-session"))]
+    pub(crate) fn into_package(self) -> Option<KeyPackage> {
+        match self {
+            Self::Accepted(package, _) => Some(package),
+            Self::Rejected(_, _) => None,
+        }
+    }
+
+    pub(crate) fn report(self) -> Value {
+        let (reasons, metadata) = match self {
+            Self::Accepted(package, metadata) => {
+                drop(package);
+                (vec![], Some(metadata))
+            }
+            Self::Rejected(reason, metadata) => (vec![reason], metadata),
+        };
+        serde_json::json!({
+            "ok": reasons.is_empty(),
+            "reasons": reasons,
+            "key_package_ref": metadata.as_ref().map(|m| &m.key_package_ref_hex),
+            "not_after": metadata.as_ref().map(|m| m.not_after),
+            "last_resort": metadata.as_ref().is_some_and(|m| m.last_resort),
+            "components": metadata.as_ref().map(|m| m.app_components.as_slice()).unwrap_or_default(),
+        })
+    }
+}
+
+pub(crate) fn check_key_package(
+    event: &Value,
+    expected: &str,
+    now_ms: u64,
+    requirements: &KeyPackageRequirements,
+) -> Result<KeyPackageCheck> {
+    let event = signed_key_package_event(event)?;
+    if event.unsigned.pubkey != expected {
+        return Ok(KeyPackageCheck::Rejected("author-is-not-contact", None));
+    }
+
+    let (package, metadata) = match decode_key_package_event(&event) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            let reason = match error.code {
+                "kp_expired" => "expired",
+                "kp_incompatible" => "incompatible:credential-identity",
+                "i-tag-mismatch" => "i-tag-mismatch",
+                "bad_input" => "invalid-package",
+                _ => return Err(error),
+            };
+            return Ok(KeyPackageCheck::Rejected(reason, None));
+        }
+    };
+
+    let now = now_ms / 1000;
+    if metadata.not_before > now || metadata.not_after < now {
+        return Ok(KeyPackageCheck::Rejected("expired", Some(metadata)));
+    }
+    if !requirements.supports_metadata(&metadata) {
+        return Ok(KeyPackageCheck::Rejected(
+            "incompatible:group-requirements",
+            Some(metadata),
+        ));
+    }
+    use cgka_traits::error::EngineError;
+    match requirements.validate(&package) {
+        Ok(()) => Ok(KeyPackageCheck::Accepted(package, metadata)),
+        Err(EngineError::InvalidKeyPackageLifetime { .. }) => {
+            Ok(KeyPackageCheck::Rejected("expired", Some(metadata)))
+        }
+        Err(
+            EngineError::MissingRequiredCapabilities { .. }
+            | EngineError::InvalidKeyPackageCapabilities { .. },
+        ) => Ok(KeyPackageCheck::Rejected(
+            "incompatible:group-requirements",
+            Some(metadata),
+        )),
+        Err(error) => Err(engine_error(error)),
+    }
+}
+
+impl EngineHandle {
+    pub(crate) fn key_package_report(
+        &self,
+        event: &Value,
+        expected: &str,
+        now_ms: u64,
+    ) -> Result<Value> {
+        // F10 needs the direct room's required component IDs. No room is created.
+        let requirements = self
+            .e()?
+            .create_key_package_requirements(&direct_room_request(String::new(), vec![]))
+            .map_err(engine_error)?;
+        Ok(check_key_package(event, expected, now_ms, &requirements)?.report())
+    }
+}
+
 pub fn kp_expiry(kp: &KeyPackage) -> Result<u64> {
     Ok(cgka_engine::key_package::key_package_metadata(kp)
         .map_err(engine_error)?
@@ -968,6 +1239,40 @@ impl EngineHandle {
 }
 
 #[cfg(test)]
+mod storage_open_reason_tests {
+    use super::storage_open_reason;
+    use cgka_traits::storage::StorageError as S;
+
+    #[test]
+    fn only_a_busy_or_closed_store_is_temporary() {
+        let text = || "x".to_owned();
+        let cases = [
+            (S::Busy(text()), "storage_unavailable"),
+            (S::Closed(text()), "storage_unavailable"),
+            (S::Capacity(text()), "storage_full"),
+            (
+                S::UnsupportedSchemaVersion {
+                    found: 9,
+                    latest_supported: 8,
+                },
+                "storage_format",
+            ),
+            (S::Corruption(text()), "storage_corrupt"),
+            (S::SnapshotMissing(text()), "storage_corrupt"),
+            (S::Backend(text()), "storage_corrupt"),
+            (S::Serialization(text()), "storage_corrupt"),
+            (S::NotFound, "storage_corrupt"),
+            (S::AlreadyExists, "storage_corrupt"),
+            (S::TimelineCursorExpired, "storage_corrupt"),
+            (S::InvalidAttachmentBody("x"), "storage_corrupt"),
+        ];
+        for (error, reason) in cases {
+            assert_eq!(storage_open_reason(&error), reason, "{error}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod conflict_tests {
     use super::*;
     use crate::Facade;
@@ -1013,6 +1318,73 @@ mod conflict_tests {
         );
         sign(f, k, &v["sign_requests"][0])["obligations"][0]["event"].clone()
     }
+    #[test]
+    fn key_package_check_reports_admission_reasons() {
+        use nostr::prelude::{FinalizeEvent, Keys};
+        let (mut facade, keys) = ready();
+        let peer = keys.public_key().to_hex();
+        let event = kp(&mut facade, &keys);
+        let now_ms = facade.now_ms;
+        let revision = facade.state.revision;
+        let check = |facade: &mut Facade, event: &Value, peer: &str, at: u64| {
+            ok(
+                facade,
+                "key_package_check",
+                json!({
+                    "event": event, "expected_pubkey": peer, "now_ms": at,
+                }),
+            )
+        };
+        let signed = |content: String, tags: Vec<Vec<String>>| {
+            let unsigned = unsigned(&peer, 30443, now_ms / 1000, tags, content).unwrap();
+            let unsigned: nostr::prelude::UnsignedEvent =
+                serde_json::from_value(json!(unsigned)).unwrap();
+            json!(unsigned.finalize(&keys).unwrap())
+        };
+
+        let normal = check(&mut facade, &event, &peer, now_ms);
+        assert_eq!(normal["ok"], true);
+        assert_eq!(normal["reasons"], json!([]));
+        assert_eq!(normal["last_resort"], true);
+        assert!(normal["key_package_ref"].is_string());
+
+        let malformed = signed("invalid-base64!".to_owned(), vec![]);
+        let rejected = check(&mut facade, &malformed, &peer, now_ms);
+        assert_eq!(rejected["reasons"], json!(["invalid-package"]));
+
+        let wrong = Keys::generate().public_key().to_hex();
+        let wrong_author = check(&mut facade, &event, &wrong, now_ms);
+        assert_eq!(wrong_author["reasons"], json!(["author-is-not-contact"]));
+
+        let mut mismatched: crate::Event = serde_json::from_value(event.clone()).unwrap();
+        mismatched
+            .unsigned
+            .tags
+            .iter_mut()
+            .find(|tag| tag[0] == "i")
+            .unwrap()[1] = "wrong".to_owned();
+        let mismatch = signed(mismatched.unsigned.content, mismatched.unsigned.tags);
+        let wrong_tag = check(&mut facade, &mismatch, &peer, now_ms);
+        assert_eq!(wrong_tag["reasons"], json!(["i-tag-mismatch"]));
+
+        let member = MemberId::new(keys.public_key().to_bytes().to_vec());
+        let package = futures::executor::block_on(incompatible_key_package_fixture(
+            &facade.h().unwrap().store,
+            &member,
+        ))
+        .unwrap();
+        let (content, _, tags) = key_package_parts(&package, "incompatible").unwrap();
+        let incompatible = check(&mut facade, &signed(content, tags), &peer, now_ms);
+        assert_eq!(
+            incompatible["reasons"],
+            json!(["incompatible:group-requirements"])
+        );
+
+        let expired = check(&mut facade, &event, &peer, now_ms + 32 * 24 * 3600_000);
+        assert_eq!(expired["reasons"], json!(["expired"]));
+        assert_eq!(facade.state.revision, revision);
+    }
+
     #[test]
     fn oversized_unreachable_commit_is_delayed_without_exposure() {
         use nostr::prelude::*;

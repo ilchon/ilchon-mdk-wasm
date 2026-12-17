@@ -4,13 +4,19 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+SESSION_CLOCK_PATHS = {
+    "crates/marmot-session/Cargo.toml",
+    "crates/marmot-session/src/runtime.rs",
+    "crates/marmot-session/src/session.rs",
+    "crates/marmot-session/src/time.rs",
+}
 
 
 class PatchesTest(unittest.TestCase):
     def test_prepared_source_matches_only_allowed_patches(self):
         patches = sorted((ROOT / "patches").glob("000[1-7]*.patch"))
         self.assertEqual(len(patches), 7)
-        paths = set()
+        paths = SESSION_CLOCK_PATHS.copy()
         for patch in patches:
             for line in patch.read_text().splitlines():
                 if line.startswith("+++ b/"):
@@ -34,6 +40,10 @@ class PatchesTest(unittest.TestCase):
                 if patch.name.startswith("0004"):
                     command.append("--exclude=Cargo.toml")
                 subprocess.run(command + [str(patch)], cwd=expected, check=True)
+            subprocess.run(
+                ["python3", str(ROOT / "tool/patch_session_clock.py"), str(expected)],
+                check=True,
+            )
             changed = subprocess.check_output(
                 ["git", "-C", str(ROOT / "build/mdk"), "diff", "--name-only"], text=True
             )

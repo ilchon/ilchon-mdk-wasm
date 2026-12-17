@@ -39,10 +39,18 @@ impl RetainedCommits {
         self.rows.is_empty() && self.peer_epochs.is_empty()
     }
 
+    #[cfg(all(target_arch = "wasm32", feature = "browser-session"))]
+    pub fn is_retired(&self, id: &MessageId) -> bool {
+        self.rows
+            .get(&hex::encode(id.as_slice()))
+            .is_some_and(|row| row.retired)
+    }
+
     pub fn track_original(
         &mut self,
         fanout: &OutboundFanout,
         source_epoch: u64,
+        extra_accepts: impl IntoIterator<Item = TransportEndpoint>,
         now_ms: u64,
         retire: bool,
     ) {
@@ -64,6 +72,7 @@ impl RetainedCommits {
             .zip(fanout.target_statuses())
             .filter(|(_, status)| **status == FanoutTargetStatus::Accepted)
             .map(|(endpoint, _)| endpoint.clone())
+            .chain(extra_accepts)
             .chain(self.rows.get(&id).map(|row| row.acknowledged_relay.clone()))
             .collect::<HashSet<_>>();
         if accepted.len() > 1
@@ -117,6 +126,27 @@ impl RetainedCommits {
         }) {
             self.rows.remove(&key);
         }
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "browser-session"))]
+    pub fn reconcile_retirements(
+        &mut self,
+        mut disposition: impl FnMut(&MessageId, &MessageId) -> Result<Option<bool>, &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut discard = Vec::new();
+        for (id, row) in &mut self.rows {
+            if !row.retired {
+                match disposition(&row.request.message.id, &row.origin)? {
+                    Some(true) => row.retired = true,
+                    Some(false) => discard.push(id.clone()),
+                    None => {}
+                }
+            }
+        }
+        for id in discard {
+            self.rows.remove(&id);
+        }
+        Ok(())
     }
 
     pub fn view(&self, now_ms: u64) -> impl Iterator<Item = RetainedCommitView<'_>> {

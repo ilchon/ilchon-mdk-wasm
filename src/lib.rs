@@ -5,6 +5,10 @@ mod retained_commit;
 mod runtime;
 mod scheduling;
 mod seam;
+#[cfg(all(target_arch = "wasm32", feature = "browser-session"))]
+mod session_browser;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "browser-session")))]
+mod session_browser_park;
 
 use boundary::{BoundaryError as Error, MDK_COMMIT, OpenInput, Result, hex_bytes};
 pub use boundary::{
@@ -224,7 +228,7 @@ impl Facade {
             "key_package_retire" => self.key_retire(input),
             "key_package_sweep" => self.key_sweep(),
             "key_packages" => Ok(self.key_views()),
-            "key_package_check" => seam::kp_report(
+            "key_package_check" => self.h()?.key_package_report(
                 &input["event"],
                 input["expected_pubkey"].as_str().ok_or_else(Error::bad)?,
                 self.now_ms,
