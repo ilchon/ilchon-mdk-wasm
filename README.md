@@ -4,6 +4,8 @@ MDK v0.17.0 exposes the synchronous JSON facade and the asynchronous browser ses
 
 The engine is pinned to `4df811aea99269b437a6023be9446a5141e93cbe`, OpenMLS to `6100df3fb1d8c3eeab53e349fcbd621f98c44fe2`, Rust to 1.97.1 and wasm-bindgen to 0.2.118. Browser patches 0001–0007 apply in order; patch 0004 excludes Cargo.toml and patch 0007 supplies its workspace members. The two generated workspace placeholders contain no implementation and are not dependencies of the facade.
 
+To reproduce the browser artifacts, use Ubuntu 24.04 with Ubuntu Clang 18.1.3 (1ubuntu1) and set `CC_wasm32_unknown_unknown=clang-18`. The build prefers `clang-18` when available. SQLite embeds the compiler version in the module, so other compilers can change the SHA-256 digest.
+
 The browser build uses Python 3.12+ and Cargo's crates.io archive cache. It verifies the pinned `sqlite-wasm-rs` archive and builds a local copy without SQLite's file URI option for disabling VFS locks. Regular file locking stays enabled. In-memory databases, the native dependency and the SQLite image format are unchanged.
 
 For test selection, review steps and changes shared with the app, see

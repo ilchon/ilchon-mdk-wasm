@@ -10,6 +10,10 @@ case "${1:---release}" in
   *) exit 2 ;;
 esac
 test "$(wasm-bindgen --version)" = 'wasm-bindgen 0.2.118'
+# SQLite embeds the C compiler version in the Wasm data section.
+if [[ -z ${CC_wasm32_unknown_unknown:-} ]] && command -v clang-18 >/dev/null; then
+  export CC_wasm32_unknown_unknown=clang-18
+fi
 bash tool/prepare_mdk.sh
 bash tool/check_seam.sh --source-only
 # Embedded source locations must remain portable in public artifacts.
