@@ -1970,20 +1970,41 @@ impl BrowserSession {
 
     async fn history_begin(&mut self, group: &str, relay: &str) -> BridgeResult<Value> {
         let group_id = group_id(group)?;
-        if !self
-            .group_route(&group_id)?
-            .relays
-            .iter()
-            .any(|endpoint| endpoint == relay)
-        {
+        let route = self.group_route(&group_id)?;
+        if !route.relays.iter().any(|endpoint| endpoint == relay) {
             return Err("route");
+        }
+        let host = self.host.0.host()?;
+        // As in marmot-app's post-join runner, start one MDK deadline for
+        // the joined copy. A relay reconnect must not postpone it.
+        if self
+            .runtime
+            .post_join_history_fetch(&group_id)
+            .map_err(account_error)?
+            .is_some_and(|fetch| fetch.completion.is_none() && fetch.deadline_at.is_none())
+        {
+            let since = self
+                .runtime
+                .group_record(&group_id)
+                .map_err(account_error)?
+                .local_copy_welcome_created_at
+                .map_or(0, |stamp| {
+                    stamp.0.saturating_sub(history::HISTORY_OVERLAP_S)
+                });
+            self.runtime
+                .start_post_join_history_fetch(&group_id)
+                .map_err(account_error)?;
+            let mut state = host.state.borrow_mut();
+            let history = state.history.entry(group.to_owned()).or_default();
+            for endpoint in &route.relays {
+                history.preserve_gap(endpoint, since);
+            }
         }
         // Start the EOSE deadline before the relay request, including after
         // reopen. Save it in the same image as the relay gap.
         self.runtime
             .mark_post_join_subscription_installed(&group_id)
             .map_err(account_error)?;
-        let host = self.host.0.host()?;
         let (since, generation) = {
             let mut state = host.state.borrow_mut();
             state.history_generation = state
@@ -2029,9 +2050,45 @@ impl BrowserSession {
                 applied
             });
         if applied {
+            if !stuck {
+                self.update_join_fetch(&group_id(group)?, group, false)?;
+            }
             self.persist().await?;
         }
         Ok(json!({"applied": applied}))
+    }
+
+    fn update_join_fetch(&self, id: &GroupId, group: &str, expire: bool) -> BridgeResult<bool> {
+        let Some(fetch) = self
+            .runtime
+            .post_join_history_fetch(id)
+            .map_err(account_error)?
+            .filter(|fetch| fetch.completion.is_none() && fetch.deadline_at.is_some())
+        else {
+            return Ok(false);
+        };
+        // An EOSE on just the connected subset is enough to start maintenance
+        // grace, but only a drained, complete range on every route proves coverage.
+        let host = self.host.0.host()?;
+        let route = self.group_route(id)?;
+        let covered = {
+            let state = host.state.borrow();
+            state
+                .history
+                .get(group)
+                .is_some_and(|h| h.covers(&route.relays))
+                && !state.raw_ingress.values().any(|row| row.group == group)
+        };
+        let result = if covered {
+            self.runtime
+                .finish_post_join_history_fetch(id, &fetch.obligation_id)
+        } else if expire {
+            self.runtime
+                .expire_post_join_history_fetch(id, &fetch.obligation_id)
+        } else {
+            return Ok(false);
+        };
+        Ok(result.map_err(account_error)?.is_some())
     }
 
     async fn stage_send(&mut self, args: SendInput) -> BridgeResult<Value> {
@@ -2673,7 +2730,10 @@ impl BrowserSession {
         self.drain_raw_ingress().await?;
         self.retry_unassigned_inputs().await?;
         let host = self.host.0.host()?;
+        let mut history_changed = false;
         for group in self.runtime.live_group_ids().map_err(account_error)? {
+            history_changed |=
+                self.update_join_fetch(&group, &hex::encode(group.as_slice()), true)?;
             if self.convergence_ready(&group)?
                 || self
                     .runtime
@@ -2695,6 +2755,9 @@ impl BrowserSession {
                 self.host.0.checkpoint("CP-09").await;
                 self.commit_effects(effects).await?;
             }
+        }
+        if history_changed {
+            self.persist().await?;
         }
         self.wake_fanouts(wake)?;
         let effects = self
@@ -2802,6 +2865,26 @@ impl BrowserSession {
             self.persist().await?;
         }
         self.sync_groups().await?;
+        // Read MDK's final deadlines after the drain, even if this pass did
+        // not write an image. An already-due blocked target must not busy-loop.
+        for group in self
+            .runtime
+            .outbound_fanout_group_ids()
+            .map_err(session_error)?
+        {
+            if let Some(delay) = self
+                .runtime
+                .outbound_fanout_retry_delay_ms(&group)
+                .map_err(account_error)?
+                && delay > 0
+            {
+                let cutoff = Instant::now() + Duration::from_millis(delay);
+                self.queued_send_cutoff = Some(
+                    self.queued_send_cutoff
+                        .map_or(cutoff, |prior| prior.min(cutoff)),
+                );
+            }
+        }
         self.response_with_reference()
     }
 

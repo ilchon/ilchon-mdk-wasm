@@ -472,10 +472,78 @@ async function publicationStall(a, b) {
   await assertStall(false);
 }
 
-const cases = { fresh, expired, authority, overlap, fanout, publicationStall, old, agedFixture };
+async function retryCutoff(a, b) {
+  const group = await joinPeers(a, b);
+  a.frames.length = 0;
+  a.blockedChatRelays = [relays[1]];
+  await send(a, group, 'retry cutoff');
+  const result = await call(a, 'resume', { wake: true });
+  const delay = await call(a, 'conformance_retry_delay', { group });
+  assert.ok(delay > 0);
+  assert.equal(result.queued_send_wake_ms, delay);
+  const id = chats(a)[0].event.id;
+  assert.equal(chats(a).length, 2);
+  a.frames.length = 0;
+  a.blockedChatRelays = [];
+  clock += delay - 1;
+  assert.equal((await call(a, 'resume')).queued_send_wake_ms, 1);
+  assert.equal(chats(a).length, 0);
+  clock += 1;
+  assert.equal((await call(a, 'resume')).queued_send_wake_ms, undefined);
+  assert.deepEqual(chats(a).map(frame => [frame.relay, frame.event.id]), [[relays[1], id]]);
+}
+
+function joinFetch(p) {
+  return readImage(p.image, db => {
+    const { record } = db.prepare('SELECT record FROM cgka_group_maintenance').get();
+    return JSON.parse(Buffer.from(record)).post_join_history;
+  });
+}
+
+async function joinHistory(a, b) {
+  const group = await joinPeers(a, b);
+  const begin = async relay => ({ group, relay, generation: (await call(b, 'history_begin', { group, relay })).generation });
+  const first = await begin(relays[0]);
+  const deadline = joinFetch(b).deadline_at;
+  assert.ok(deadline > 0);
+  clock += 1000;
+  const replacement = await begin(relays[0]);
+  assert.equal(joinFetch(b).deadline_at, deadline);
+  assert.equal((await call(b, 'history_finish', first)).applied, false);
+  assert.equal((await call(b, 'history_finish', replacement)).applied, true);
+  await call(b, 'eose', { group });
+  assert.equal(joinFetch(b).completion, null);
+  const second = await begin(relays[1]);
+  await call(b, 'history_stuck', second);
+  assert.equal(joinFetch(b).completion, null);
+  await restart(b);
+  assert.equal(joinFetch(b).deadline_at, deadline);
+  const recovered = await begin(relays[1]);
+  assert.equal((await call(b, 'history_finish', recovered)).applied, true);
+  const done = joinFetch(b).completion;
+  assert.equal(done.outcome, 'fetched');
+  await restart(b);
+  assert.deepEqual(joinFetch(b).completion, done);
+}
+
+async function joinTimeout(a, b) {
+  const group = await joinPeers(a, b);
+  const relay = relays[0];
+  const { generation } = await call(b, 'history_begin', { group, relay });
+  const deadline = joinFetch(b).deadline_at;
+  assert.ok(deadline > 0);
+  clock = deadline * 1000 - base;
+  await call(b, 'resume');
+  assert.equal(joinFetch(b).completion.outcome, 'deadline_expired');
+  // An expired initial fetch does not discard the per-relay recovery cursor.
+  assert.equal((await call(b, 'history_finish', { group, relay, generation })).applied, true);
+  assert.equal(joinFetch(b).completion.outcome, 'deadline_expired');
+}
+
+const cases = { fresh, expired, authority, overlap, fanout, publicationStall, retryCutoff, joinHistory, joinTimeout, old, agedFixture };
 const selected = process.argv.slice(2);
 if (!selected.length) {
-  selected.push('fresh', 'expired', 'authority', 'overlap', 'fanout', 'publicationStall');
+  selected.push('fresh', 'expired', 'authority', 'overlap', 'fanout', 'publicationStall', 'retryCutoff', 'joinHistory', 'joinTimeout');
   if (process.env.MC21_OLD_B) selected.push('old');
   if (process.env.MC21_AGED_B) selected.push('agedFixture');
 }

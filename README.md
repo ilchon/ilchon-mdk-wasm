@@ -65,13 +65,17 @@ When a confirmed commit has only one accepting relay, the facade keeps the origi
 
 Boundary examples are generated and decoded by `tests/boundary.rs`. Regenerate with `UPDATE_VECTORS=1 cargo test --locked --features conformance --test boundary`. `vectors/boundary.json` contains disposable test identities and randomized cryptographic outputs; it supports cross-language JSON decoding checks rather than byte-for-byte replay of fresh cryptography.
 
+After a resume, `queued_send_wake_ms` includes pending network retry deadlines from MDK. Use the earlier of this deadline and the ordinary host wake. A connectivity change can still wake the session immediately.
+
+The browser reports each relay's history range through `history_begin`, `history_finish` and `history_stuck`. MDK owns the initial post-join fetch deadline and outcome. A partial response, an old subscription or an undrained event cannot complete the fetch. If it expires, outstanding per-relay ranges remain available for recovery.
+
 Reference measurements for the browser session distribution (uncompressed bytes). When reproducing a pinned build, check out the exact source commit recorded in the application lock before generating `info.json`.
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| release wasm | 17,272,548 | `14661ee998050ccf0d90707a7334f5f13c021a09b80597f3f44eceba08ea1414` |
+| release wasm | 17,282,948 | `256b2536cd1d76907b1065b520a9914bce948cb8bfad2b886bbf81dc9c1db318` |
 | release JavaScript | 45,479 | `fef63eb1fa2aa3ff0a69db87397c1d02e2ea13b0b4409ec690e606b2b93e5f74` |
-| conformance wasm | 17,501,069 | `136be0a050419c3f631e085bdf016acc2c65d3dd89b58bf6b752e06b8759854f` |
+| conformance wasm | 17,509,323 | `560272eb94350edfa5631d3e99a01d4330b5235ec5b067e1c65388b7bef2f5a3` |
 | conformance JavaScript | 46,699 | `83f0771dc1bfb830db91f0a71731d87f9b71744000b0a28e736a1532ef86d637` |
 
 Each variant includes `info.json`, `SHA256SUMS` and TypeScript declarations. The JavaScript and wasm files need no additional JavaScript module. Embedded build paths are remapped before publication checks.
