@@ -1156,7 +1156,20 @@ impl EngineHandle {
             .e()?
             .create_key_package_requirements(&direct_room_request(String::new(), vec![]))
             .map_err(engine_error)?;
-        Ok(check_key_package(event, expected, now_ms, &requirements)?.report())
+        // Keep the JSON facade's response codes separate from BrowserSession's
+        // detailed rejection reasons. Both interfaces use the same MDK checks.
+        let checked = check_key_package(event, expected, now_ms, &requirements)?;
+        Ok(match checked {
+            KeyPackageCheck::Rejected("expired", metadata) => {
+                KeyPackageCheck::Rejected("kp_expired", metadata)
+            }
+            KeyPackageCheck::Rejected("invalid-package", _) => return Err(Error::bad()),
+            KeyPackageCheck::Rejected(_, metadata) => {
+                KeyPackageCheck::Rejected("kp_incompatible", metadata)
+            }
+            accepted => accepted,
+        }
+        .report())
     }
 }
 
@@ -1326,14 +1339,17 @@ mod conflict_tests {
         let event = kp(&mut facade, &keys);
         let now_ms = facade.now_ms;
         let revision = facade.state.revision;
-        let check = |facade: &mut Facade, event: &Value, peer: &str, at: u64| {
-            ok(
-                facade,
-                "key_package_check",
-                json!({
-                    "event": event, "expected_pubkey": peer, "now_ms": at,
-                }),
-            )
+        let requirements = facade
+            .h()
+            .unwrap()
+            .e()
+            .unwrap()
+            .create_key_package_requirements(&direct_room_request(String::new(), vec![]))
+            .unwrap();
+        let check = |event: &Value, peer: &str, at: u64| {
+            check_key_package(event, peer, at, &requirements)
+                .unwrap()
+                .report()
         };
         let signed = |content: String, tags: Vec<Vec<String>>| {
             let unsigned = unsigned(&peer, 30443, now_ms / 1000, tags, content).unwrap();
@@ -1342,18 +1358,18 @@ mod conflict_tests {
             json!(unsigned.finalize(&keys).unwrap())
         };
 
-        let normal = check(&mut facade, &event, &peer, now_ms);
+        let normal = check(&event, &peer, now_ms);
         assert_eq!(normal["ok"], true);
         assert_eq!(normal["reasons"], json!([]));
         assert_eq!(normal["last_resort"], true);
         assert!(normal["key_package_ref"].is_string());
 
         let malformed = signed("invalid-base64!".to_owned(), vec![]);
-        let rejected = check(&mut facade, &malformed, &peer, now_ms);
+        let rejected = check(&malformed, &peer, now_ms);
         assert_eq!(rejected["reasons"], json!(["invalid-package"]));
 
         let wrong = Keys::generate().public_key().to_hex();
-        let wrong_author = check(&mut facade, &event, &wrong, now_ms);
+        let wrong_author = check(&event, &wrong, now_ms);
         assert_eq!(wrong_author["reasons"], json!(["author-is-not-contact"]));
 
         let mut mismatched: crate::Event = serde_json::from_value(event.clone()).unwrap();
@@ -1364,7 +1380,7 @@ mod conflict_tests {
             .find(|tag| tag[0] == "i")
             .unwrap()[1] = "wrong".to_owned();
         let mismatch = signed(mismatched.unsigned.content, mismatched.unsigned.tags);
-        let wrong_tag = check(&mut facade, &mismatch, &peer, now_ms);
+        let wrong_tag = check(&mismatch, &peer, now_ms);
         assert_eq!(wrong_tag["reasons"], json!(["i-tag-mismatch"]));
 
         let member = MemberId::new(keys.public_key().to_bytes().to_vec());
@@ -1374,14 +1390,30 @@ mod conflict_tests {
         ))
         .unwrap();
         let (content, _, tags) = key_package_parts(&package, "incompatible").unwrap();
-        let incompatible = check(&mut facade, &signed(content, tags), &peer, now_ms);
+        let incompatible = check(&signed(content, tags), &peer, now_ms);
         assert_eq!(
             incompatible["reasons"],
             json!(["incompatible:group-requirements"])
         );
 
-        let expired = check(&mut facade, &event, &peer, now_ms + 32 * 24 * 3600_000);
+        let expired = check(&event, &peer, now_ms + 32 * 24 * 3600_000);
         assert_eq!(expired["reasons"], json!(["expired"]));
+        let legacy = |event: &Value, expected: &str, at| {
+            facade.h().unwrap().key_package_report(event, expected, at)
+        };
+        assert_eq!(legacy(&event, &peer, now_ms).unwrap(), normal);
+        assert_eq!(
+            legacy(&event, &wrong, now_ms).unwrap()["reasons"],
+            json!(["kp_incompatible"])
+        );
+        assert_eq!(
+            legacy(&event, &peer, now_ms + 32 * 24 * 3600_000).unwrap()["reasons"],
+            json!(["kp_expired"])
+        );
+        assert_eq!(
+            legacy(&malformed, &peer, now_ms).unwrap_err().code,
+            "bad_input"
+        );
         assert_eq!(facade.state.revision, revision);
     }
 
