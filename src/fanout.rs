@@ -362,6 +362,7 @@ impl Facade {
             self.state.retained_commits.track_original(
                 f,
                 record.epoch.0,
+                [],
                 self.now_ms,
                 outcome.fanout_complete,
             );

@@ -1,6 +1,6 @@
 # MDK JSON facade
 
-A synchronous JSON boundary for MDK v0.17.0. Relay connections, durable storage and account signing belong to the caller. Account private keys never enter the browser module.
+MDK v0.17.0 exposes the synchronous JSON facade and the asynchronous browser session API. Relay connections, durable storage and account signing belong to the caller. Account private keys never enter the browser module.
 
 The engine is pinned to `4df811aea99269b437a6023be9446a5141e93cbe`, OpenMLS to `6100df3fb1d8c3eeab53e349fcbd621f98c44fe2`, Rust to 1.97.1 and wasm-bindgen to 0.2.118. Browser patches 0001–0007 apply in order; patch 0004 excludes Cargo.toml and patch 0007 supplies its workspace members. The two generated workspace placeholders contain no implementation and are not dependencies of the facade.
 
@@ -51,7 +51,13 @@ const opened = JSON.parse(facade.open(JSON.stringify({
 
 A first open returns a kind-450 `sign_requests` entry. The caller signs its unsigned event and submits `{results:[{request_id,sig}]}` to `sign_complete`. Other account events use the same flow. Welcome requests use `purpose:"welcome_wrap"`; the caller supplies a signed NIP-59 wrap. An engine awaiting its identity proof permits open, export, signature completion and the conformance clock. A valid stored proof is reused on reopen.
 
-`export_state` returns a JSON byte array: `IMDK`, a two-byte big-endian format number, the 20-byte MDK commit, and a SQLite image. The caller encrypts and persists it before sending returned obligations. Before each send, call `attempts_begin`; when `persist_required` is true, persist again before sending. Report relay outcomes through `attempt_report`. The module contains no WebSocket or IndexedDB implementation and does not link the Nostr SDK client or `marmot-session` in its browser dependency graph.
+`export_state` returns a JSON byte array: `IMDK`, a two-byte big-endian format number, the 20-byte MDK commit, and a SQLite image. The caller encrypts and persists it before sending returned obligations. Before each send, call `attempts_begin`; when `persist_required` is true, persist again before sending. Report relay outcomes through `attempt_report`. The module contains no WebSocket or IndexedDB implementation and does not link the Nostr SDK client.
+
+### Browser sessions
+
+Both browser distributions enable `browser-session`, which links `marmot-session` and exposes `BrowserSession.apiVersion() == 1`. The default Cargo build without this feature keeps the original facade. The browser build also applies the session clock adjustment in `tool/patch_session_clock.py`.
+
+Use `BrowserSession.open` and its host callbacks for new sessions. The MDK account-device runtime manages session state, delivery obligations and retries. The caller provides signing, subscriptions, publishing and durable storage. The session image and its slot must be saved together. Keep existing JSON facade state on its original API. Its exported bytes cannot be opened as a browser session image.
 
 When a confirmed commit has only one accepting relay, the facade keeps the original event for up to seven days. `call('retained_commits', '{}')` lists retired entries with `event_id`, `room_id`, `acknowledged_relay` and `check_at_ms`. At or after that time, check the accepting relay for the event. Only after a completed lookup reports it missing, call `republish_same_bytes` with `event_id` and `now_ms`. If `staged` is true, persist the new state before submitting the returned obligations. A second relay acceptance or a peer advancing beyond the source epoch ends retention. The facade observes peer progress from engine events. An adapter that independently verifies peer progress can also report `room_id` and `epoch` through `peer_progress_seen`.
 
@@ -59,14 +65,14 @@ When a confirmed commit has only one accepting relay, the facade keeps the origi
 
 Boundary examples are generated and decoded by `tests/boundary.rs`. Regenerate with `UPDATE_VECTORS=1 cargo test --locked --features conformance --test boundary`. `vectors/boundary.json` contains disposable test identities and randomized cryptographic outputs; it supports cross-language JSON decoding checks rather than byte-for-byte replay of fresh cryptography.
 
-Distribution measurements from the verified build (uncompressed bytes):
+Reference measurements for the browser session distribution (uncompressed bytes). When reproducing a pinned build, check out the exact source commit recorded in the application lock before generating `info.json`.
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| release wasm | 15,341,739 | `c8b1c8e029a2fd8ba2960d757973744a41c54a0e6ede122a283d33ce6e95887a` |
-| release JavaScript | 38,626 | `28961e6752c2245a923d094f3869d2acc601adf74252e7614aa0c24eee3bb77f` |
-| conformance wasm | 15,395,749 | `c1f29766f7f0b24c745da2b3df1625140764d1331ab968f1fcf7d581d2d51256` |
-| conformance JavaScript | 39,846 | `7d58cdeaa6b15e1ed639ab43672473f43f7936d24b81a7fad89d12418c68ffd0` |
+| release wasm | 17,272,548 | `14661ee998050ccf0d90707a7334f5f13c021a09b80597f3f44eceba08ea1414` |
+| release JavaScript | 45,479 | `fef63eb1fa2aa3ff0a69db87397c1d02e2ea13b0b4409ec690e606b2b93e5f74` |
+| conformance wasm | 17,501,069 | `136be0a050419c3f631e085bdf016acc2c65d3dd89b58bf6b752e06b8759854f` |
+| conformance JavaScript | 46,699 | `83f0771dc1bfb830db91f0a71731d87f9b71744000b0a28e736a1532ef86d637` |
 
 Each variant includes `info.json`, `SHA256SUMS` and TypeScript declarations. The JavaScript and wasm files need no additional JavaScript module. Embedded build paths are remapped before publication checks.
 
